@@ -1,0 +1,51 @@
+# Python & PyInstaller
+__pycache__/
+*.py[cod]
+*$py.class
+*.spec.bak
+build/
+dist/
+build_release/build/
+build_release/dist/
+release/
+*.egg-info/
+.venv/
+venv/
+
+# Personal runtime data, credentials & local caches (NEVER commit)
+settings.json
+bot_reports.json
+quiz_history.json
+vadamap_cache.json
+chats.txt
+*.log
+*.rar
+*.zip
+*.exe
+*.apk
+*.aab
+*.jks
+*.keystore
+key.properties
+
+# Flutter / Dart / Android local & build artifacts
+android_app/.dart_tool/
+android_app/.flutter-plugins
+android_app/.flutter-plugins-dependencies
+android_app/.idea/
+android_app/.packages
+android_app/build/
+android_app/*.iml
+android_app/android/.gradle/
+android_app/android/local.properties
+android_app/android/captures/
+android_app/android/gradlew.bat.bak
+android_app/android/app/debug/
+android_app/android/app/profile/
+android_app/android/app/release/
+
+# OS & Editors
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
