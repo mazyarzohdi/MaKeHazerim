@@ -1,31 +1,72 @@
 # -*- mode: python ; coding: utf-8 -*-
 from pathlib import Path
-from PyInstaller.utils.hooks import collect_submodules
+from PyInstaller.utils.hooks import (
+    collect_data_files,
+    collect_dynamic_libs,
+    collect_submodules,
+)
 
 ROOT = Path(SPECPATH).resolve().parent
 
-hidden_imports = [
-    "PySide6.QtSvg",
-    "PySide6.QtMultimedia",
-    "PySide6.QtNetwork",
-    "websocket",
-    "bs4",
-    "arabic_reshaper",
-    "bidi",
-    "bidi.algorithm",
-    "colorama",
-    "winreg",
-] + collect_submodules("websockets")
+hidden_imports = (
+    [
+        "PySide6.QtSvg",
+        "PySide6.QtMultimedia",
+        "PySide6.QtNetwork",
+        "websocket",
+        "bs4",
+        "lxml",
+        "lxml.etree",
+        "lxml._elementpath",
+        "arabic_reshaper",
+        "bidi",
+        "bidi.algorithm",
+        "colorama",
+        "winreg",
+        "PIL",
+        "PIL.Image",
+        "PIL.ImageDraw",
+        "PIL.ImageFont",
+        "numpy",
+        "pypdfium2",
+        "pypdfium2_raw",
+        "av",
+        "ac_share_media",
+        "ac_audio_player",
+        "share_viewer_ui",
+    ]
+    + collect_submodules("websockets")
+    + collect_submodules("av")
+    + collect_submodules("pypdfium2")
+    + collect_submodules("pypdfium2_raw")
+)
+
+extra_binaries = []
+extra_datas = [(str(ROOT / "assets"), "assets")]
+
+# Ensure pypdfium2 + pdfium.dll + version.json are always bundled cleanly
+extra_binaries += collect_dynamic_libs("pypdfium2_raw")
+extra_datas += collect_data_files("pypdfium2", includes=["*.json"])
+extra_datas += collect_data_files("pypdfium2_raw", includes=["*.json", "*.dll"])
+
+# Ensure PyAV FFmpeg DLLs (av.libs) are always bundled cleanly
+extra_binaries += collect_dynamic_libs("av")
+try:
+    import av as _av_pkg
+    _av_libs = Path(_av_pkg.__file__).resolve().parent.parent / "av.libs"
+    if _av_libs.is_dir():
+        for _dll in _av_libs.glob("*.dll"):
+            extra_binaries.append((str(_dll), "av.libs"))
+except Exception:
+    pass
 
 excludes = [
     "matplotlib",
-    "numpy",
     "scipy",
     "pandas",
     "tkinter",
     "pytest",
     "IPython",
-    "PIL",
     "cv2",
     "torch",
     "google",
@@ -67,8 +108,8 @@ excludes = [
 a = Analysis(
     [str(ROOT / "chat_watcher_gui.py")],
     pathex=[str(ROOT)],
-    binaries=[],
-    datas=[(str(ROOT / "assets"), "assets")],
+    binaries=extra_binaries,
+    datas=extra_datas,
     hiddenimports=hidden_imports,
     hookspath=[],
     hooksconfig={},

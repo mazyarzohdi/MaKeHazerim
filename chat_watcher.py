@@ -14,6 +14,8 @@ Requirements:
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
+import gzip
 import hashlib
 import html
 import json
@@ -28,9 +30,36 @@ import sys
 import threading
 import time
 import urllib.parse
+import zlib
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
+
+try:
+    from ac_share_media import (
+        FlvVideoStreamDecoder,
+        NS_PKT_AUDIO,
+        NS_PKT_VIDEO,
+        PdfSlideRenderer,
+        WhiteboardCanvasRenderer,
+        extract_pdf_page_from_memento,
+        is_image_filename,
+        is_pdf_bytes,
+        is_pdf_filename,
+        normalize_image_bytes,
+        parse_ws_binary_ns_packet,
+    )
+    HAS_SHARE_MEDIA = True
+except Exception:
+    NS_PKT_AUDIO = 3
+    NS_PKT_VIDEO = 4
+    HAS_SHARE_MEDIA = False
+
+try:
+    from ac_audio_player import FlvAudioStreamDecoder
+    HAS_VOICE_DECODER = True
+except Exception:
+    HAS_VOICE_DECODER = False
 
 try:
     import websocket
@@ -600,6 +629,175 @@ def direct_https_get(
     return status_code, head_raw, body.decode("utf-8", errors="replace")
 
 
+def _parse_http_headers(head_raw: str) -> Dict[str, str]:
+    headers: Dict[str, str] = {}
+    for line in head_raw.splitlines()[1:]:
+        if ":" in line:
+            k, v = line.split(":", 1)
+            headers[k.strip().lower()] = v.strip()
+    return headers
+
+
+def direct_https_get_bytes(
+    net: DirectNetworkConfig,
+    url: str,
+    session_cookie: Optional[str] = None,
+    timeout: float = 25.0,
+    max_bytes: int = 35 * 1024 * 1024,
+    max_redirects: int = 5,
+) -> Tuple[int, str, bytes, str]:
+    """
+    Binary-safe HTTP(S) GET over DirectNetworkConfig (bypassing VPN/system proxies).
+    Follows redirects, handles chunked/gzip/deflate, and caps response size.
+    Returns (status_code, content_type, body_bytes, final_url).
+    """
+    current_url = url.strip()
+    for _ in range(max_redirects + 1):
+        parsed = urllib.parse.urlparse(current_url)
+        scheme = (parsed.scheme or "https").lower()
+        host = parsed.hostname or ""
+        if not host:
+            raise ValueError(f"Invalid URL (missing host): {current_url}")
+        port = parsed.port or (443 if scheme == "https" else 80)
+        path_q = parsed.path or "/"
+        if parsed.query:
+            path_q += "?" + parsed.query
+        host_header = f"{host}:{port}" if parsed.port else host
+
+        raw_sock, _ip = net.open_tcp(host, port, timeout=timeout)
+        if scheme == "https":
+            ctx = ssl.create_default_context()
+            conn_sock: socket.socket = ctx.wrap_socket(raw_sock, server_hostname=host)
+        else:
+            conn_sock = raw_sock
+
+        try:
+            req_lines = [
+                f"GET {path_q} HTTP/1.1",
+                f"Host: {host_header}",
+                "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+                "Accept: image/avif,image/webp,image/apng,image/*,application/pdf,*/*;q=0.8",
+                "Accept-Encoding: gzip, deflate",
+                "Connection: close",
+            ]
+            if session_cookie:
+                req_lines.append(f"Cookie: BREEZESESSION={session_cookie}")
+            conn_sock.sendall(("\r\n".join(req_lines) + "\r\n\r\n").encode("utf-8"))
+
+            chunks: List[bytes] = []
+            total = 0
+            while True:
+                try:
+                    chunk = conn_sock.recv(65536)
+                    if not chunk:
+                        break
+                    total += len(chunk)
+                    if total > max_bytes + 65536:
+                        raise RuntimeError(f"Response exceeded size limit ({max_bytes} bytes)")
+                    chunks.append(chunk)
+                except socket.timeout:
+                    break
+        finally:
+            try:
+                conn_sock.close()
+            except Exception:
+                pass
+
+        data = b"".join(chunks)
+        sep = data.find(b"\r\n\r\n")
+        if sep == -1:
+            raise RuntimeError(f"Invalid HTTP response from {host}")
+        head_raw = data[:sep].decode("utf-8", errors="replace")
+        body = data[sep + 4 :]
+
+        first_line = head_raw.splitlines()[0] if head_raw else ""
+        m_status = re.search(r"\s(\d{3})\b", first_line)
+        status_code = int(m_status.group(1)) if m_status else 0
+        hdrs = _parse_http_headers(head_raw)
+
+        if status_code in (301, 302, 303, 307, 308) and hdrs.get("location"):
+            current_url = urllib.parse.urljoin(current_url, hdrs["location"])
+            continue
+
+        if "chunked" in hdrs.get("transfer-encoding", "").lower():
+            body = _unchunk(body)
+
+        enc = hdrs.get("content-encoding", "").lower()
+        if "gzip" in enc:
+            try:
+                body = gzip.decompress(body)
+            except Exception:
+                pass
+        elif "deflate" in enc:
+            try:
+                body = zlib.decompress(body)
+            except Exception:
+                try:
+                    body = zlib.decompress(body, -zlib.MAX_WBITS)
+                except Exception:
+                    pass
+
+        return status_code, hdrs.get("content-type", ""), body, current_url
+
+    raise RuntimeError(f"Too many HTTP redirects for {url}")
+
+
+def resolve_ac_url(
+    base_url: str,
+    target_url: str,
+    extra_params: Optional[Dict[str, Any]] = None,
+) -> str:
+    """Resolve an Adobe Connect content URL (absolute, root-relative, or relative) safely."""
+    raw = str(target_url or "").strip()
+    if not raw:
+        return ""
+    if raw.startswith("//"):
+        base_scheme = urllib.parse.urlparse(base_url).scheme or "https"
+        resolved = f"{base_scheme}:{raw}"
+    elif raw.startswith(("http://", "https://")):
+        resolved = raw
+    else:
+        resolved = urllib.parse.urljoin(base_url, raw)
+
+    if isinstance(extra_params, dict) and extra_params:
+        parsed = urllib.parse.urlparse(resolved)
+        existing_qs = urllib.parse.parse_qs(parsed.query, keep_blank_values=True)
+        add_pairs: List[Tuple[str, str]] = []
+        for k, v in extra_params.items():
+            ks = str(k).strip()
+            if not ks or ks in existing_qs or v is None:
+                continue
+            add_pairs.append((ks, str(v)))
+        if add_pairs:
+            extra_q = urllib.parse.urlencode(add_pairs)
+            new_q = f"{parsed.query}&{extra_q}" if parsed.query else extra_q
+            resolved = urllib.parse.urlunparse(parsed._replace(query=new_q))
+    return resolved
+
+
+def extract_so_item_value(change_item: Dict[str, Any]) -> Tuple[Optional[str], str, Any]:
+    """
+    Extract (slot_name, change_code, unpacked_value) from an Adobe Connect SOSync changeList item.
+    Matches the official HTML5 SharedObject.handleOnSyncMessage convention where live server
+    values are carried inside oldValue.arg_0 (with fallback to newValue/value).
+    """
+    slot = str(change_item.get("name", "")).strip() or None
+    code = str(change_item.get("code", "")).strip().lower()
+    if code in ("delete", "clear"):
+        return slot, code, None
+
+    for key in ("oldValue", "newValue", "value"):
+        if key not in change_item:
+            continue
+        val = change_item.get(key)
+        if val is None:
+            continue
+        if isinstance(val, dict) and "arg_0" in val:
+            return slot, code, val["arg_0"]
+        return slot, code, val
+    return slot, code, None
+
+
 def parse_room_url(raw_url: str, override_session: Optional[str] = None) -> Tuple[str, str, str]:
     """Return (host, room_path, session_token) from an Adobe Connect room URL."""
     url = raw_url.strip()
@@ -726,6 +924,10 @@ class AdobeConnectChatWatcher:
         greeting_text: str = "",
         greeting_already_sent: bool = False,
         greeting_delay: float = 0.8,
+        receive_shared_media: bool = True,
+        receive_screen_share: bool = True,
+        receive_voice: bool = True,
+        on_audio_pcm: Optional[Callable[[str, str, bytes, float], None]] = None,
     ) -> None:
         self.net = net
         self.host = host
@@ -752,6 +954,13 @@ class AdobeConnectChatWatcher:
         self._greeting_sent = bool(greeting_already_sent)
         self._pending_greeting: Optional[Tuple[str, float]] = None
 
+        self.receive_shared_media = bool(receive_shared_media)
+        self.receive_screen_share = bool(receive_screen_share)
+        self.receive_voice = bool(receive_voice)
+        self.on_audio_pcm = on_audio_pcm
+        self.launch_params: Dict[str, str] = {}
+        self._base_url: str = f"https://{self.host}{self.path}"
+
         self.my_user_id: Optional[str] = None
         self.my_user_name: str = ""
         self.room_title: str = ""
@@ -759,10 +968,41 @@ class AdobeConnectChatWatcher:
         self.chat_pods: Dict[str, str] = {}  # pod_id -> pod_name
         self.history_responders: Dict[str, str] = {}  # responderId -> pod_id
         self._online_users: Set[str] = set()
+        self._user_names: Dict[str, str] = {}
         self.next_responder_id = 1
         self._stop = False
         self._active_ws: Optional[websocket.WebSocket] = None
         self._ws_send_lock = threading.Lock()
+
+        # Live VoIP / Voice reception state (multi-speaker)
+        self.voip_users: Dict[str, Dict[str, Any]] = {}        # uid -> voipUsers SO descriptor
+        self._active_audio_streams: Dict[str, Dict[str, Any]] = {}  # ns_id -> audio stream info + decoder
+        self._stream_audio_ns: Dict[str, str] = {}             # stream_id -> ns_id
+        self._uid_audio_ns: Dict[str, str] = {}                # uid -> ns_id
+
+        # Share Pod / File Share / PDF / Whiteboard / Live Screen Share state
+        self._share_lock = threading.Lock()
+        self.share_pods: Dict[str, str] = {}          # pod_id -> pod_name (FtContent)
+        self.file_share_pods: Dict[str, str] = {}     # pod_id -> pod_name (FtFileShare)
+        self.content_db: Dict[str, Dict[str, Any]] = {}  # ctID str -> ContentDescriptor dict
+        self.stream_list: Dict[str, Dict[str, Any]] = {} # streamID str -> StreamDescriptor dict
+        self.share_pod_state: Dict[str, Dict[str, Any]] = {}  # pod_id -> active ctID / sharerID / sig
+        self._subscribed_pdf_sos: Set[str] = set()
+        self._subscribed_wb_sos: Set[str] = set()
+        self._pdf_renderers: Dict[str, Any] = {}      # ctID -> PdfSlideRenderer
+        self._pdf_pages: Dict[str, int] = {}          # ctID -> 1-based page
+        self._pdf_pod_map: Dict[str, str] = {}        # ctID -> pod_id
+        self._pod_base_image: Dict[str, bytes] = {}   # pod_id -> latest base image/pdf PNG for WB overlay
+        self._wb_renderers: Dict[str, Any] = {}       # wb_ctID -> WhiteboardCanvasRenderer
+        self._wb_pages: Dict[str, str] = {}           # wb_ctID -> current page id
+        self._wb_meta: Dict[str, Dict[str, Any]] = {} # wb_ctID -> {pod_id, overlay, title}
+        self._active_screen_streams: Dict[str, Dict[str, Any]] = {}  # ns_id -> stream info + decoder
+        self._pod_screen_ns: Dict[str, str] = {}      # pod_id -> ns_id
+        self._seen_file_share_keys: Set[str] = set()
+        self._fetched_share_sigs: Set[str] = set()
+        self._next_ns_num: int = 1
+        self._share_executor: Optional[ThreadPoolExecutor] = None
+        self._session_gen: int = 0
 
     def _ws_send(self, ws: websocket.WebSocket, data: str) -> None:
         with self._ws_send_lock:
@@ -1029,6 +1269,990 @@ class AdobeConnectChatWatcher:
         ):
             self._pending_greeting = (pod_id, time.monotonic() + self.greeting_delay)
 
+    # ------------------------------------------------------------------ Share Pod / Images / PDF / Whiteboard / Screen Share
+    def set_receive_shared_media(self, enabled: bool) -> None:
+        self.receive_shared_media = bool(enabled)
+
+    def set_receive_screen_share(self, enabled: bool) -> None:
+        self.receive_screen_share = bool(enabled)
+        if not self.receive_screen_share:
+            ws = self._active_ws
+            for pod_id in list(self._pod_screen_ns.keys()):
+                self._stop_screen_stream_for_pod(ws, pod_id)
+
+    def set_receive_voice(self, enabled: bool) -> None:
+        flag = bool(enabled)
+        self.receive_voice = flag
+        ws = self._active_ws
+        if not flag:
+            for sid in list(self._stream_audio_ns.keys()):
+                self._stop_audio_stream(ws, sid)
+            self._emit_voip_roster()
+        elif ws is not None:
+            self._sync_all_voice_streams(ws)
+
+    def _reset_audio_state(self) -> None:
+        with self._share_lock:
+            self.voip_users.clear()
+            self._stream_audio_ns.clear()
+            self._uid_audio_ns.clear()
+            for st in self._active_audio_streams.values():
+                dec = st.get("decoder")
+                if dec is not None:
+                    try:
+                        dec.close()
+                    except Exception:
+                        pass
+            self._active_audio_streams.clear()
+        self._emit("voice_speakers", {"speakers": []})
+
+    def _emit_voip_roster(self) -> None:
+        roster: List[Dict[str, Any]] = []
+        seen_uids: Set[str] = set()
+        for uid, info in list(self.voip_users.items()):
+            if not isinstance(info, dict):
+                continue
+            if self.my_user_id and str(uid) == str(self.my_user_id):
+                continue
+            seen_uids.add(str(uid))
+            name = str(info.get("userName") or self._user_names.get(str(uid)) or f"کاربر {uid}").strip()
+            roster.append({
+                "key": f"uid_{uid}",
+                "uid": str(uid),
+                "name": name,
+                "is_muted": bool(info.get("isMuted", False)),
+                "is_speaking": bool(info.get("isSpeaking", False)) and not bool(info.get("isMuted", False)),
+                "stream_id": str(info.get("streamId") or ""),
+            })
+        for st in list(self._active_audio_streams.values()):
+            uid = str(st.get("uid") or "")
+            if uid and uid in seen_uids:
+                continue
+            roster.append({
+                "key": str(st.get("speaker_key") or st.get("stream_id") or ""),
+                "uid": uid,
+                "name": str(st.get("user_name") or "سخنران"),
+                "is_muted": False,
+                "is_speaking": bool(st.get("logged_audio", False)),
+                "stream_id": str(st.get("stream_id") or ""),
+            })
+        self._emit("voice_speakers", {"speakers": roster})
+
+    def _stop_audio_stream(self, ws: Optional[websocket.WebSocket], stream_id: str) -> None:
+        sid = str(stream_id or "")
+        ns_id = self._stream_audio_ns.pop(sid, None)
+        if not ns_id:
+            return
+        st = self._active_audio_streams.pop(ns_id, None)
+        if st:
+            uid = str(st.get("uid") or "")
+            if uid and self._uid_audio_ns.get(uid) == ns_id:
+                self._uid_audio_ns.pop(uid, None)
+            dec = st.get("decoder")
+            if dec is not None:
+                try:
+                    dec.close()
+                except Exception:
+                    pass
+        if ws is not None:
+            try:
+                self._ws_send(ws, json.dumps({"type": "NSFunc", "method": "stop", "nsId": ns_id}))
+                self._ws_send(ws, json.dumps({"type": "NCFunc", "method": "destroyNetStream", "nsId": ns_id}))
+            except Exception:
+                pass
+
+    def _stop_audio_stream_for_uid(self, ws: Optional[websocket.WebSocket], uid: str) -> None:
+        ns_id = self._uid_audio_ns.pop(str(uid), None)
+        if not ns_id:
+            return
+        st = self._active_audio_streams.get(ns_id)
+        if st:
+            self._stop_audio_stream(ws, str(st.get("stream_id") or ""))
+
+    def _ensure_audio_stream(
+        self,
+        ws: websocket.WebSocket,
+        stream_id: str,
+        uid: str = "",
+        user_name: str = "",
+    ) -> None:
+        if not self.receive_voice or not HAS_VOICE_DECODER:
+            return
+        sid = str(stream_id or "").strip()
+        if not sid:
+            return
+        sdesc = self.stream_list.get(sid)
+        if not isinstance(sdesc, dict):
+            return
+        stream_name = str(sdesc.get("streamName") or "").strip()
+        if not stream_name:
+            return
+        stream_type = str(sdesc.get("streamType") or "").strip()
+        pub_uid = str(uid or sdesc.get("streamPublisherID") or "").strip()
+        if self.my_user_id and pub_uid and pub_uid == str(self.my_user_id):
+            return
+        if "screenshare" in stream_name.lower() or stream_type.lower() == "screenshare":
+            return
+
+        display_name = (
+            str(user_name or "").strip()
+            or (str(self.voip_users.get(pub_uid, {}).get("userName") or "").strip() if pub_uid else "")
+            or (self._user_names.get(pub_uid, "") if pub_uid else "")
+            or ("صدای اتاق" if stream_type == "TelephonyAudio" else f"سخنران {pub_uid or sid}")
+        )
+
+        # Already subscribed to this stream? Just refresh speaker name!
+        existing_ns = self._stream_audio_ns.get(sid)
+        if existing_ns and existing_ns in self._active_audio_streams:
+            cur = self._active_audio_streams[existing_ns]
+            if cur.get("stream_name") == stream_name:
+                if display_name:
+                    cur["user_name"] = display_name
+                return
+            self._stop_audio_stream(ws, sid)
+
+        is_telephony = stream_type == "TelephonyAudio"
+        play_name = f"mp3:{stream_name}" if is_telephony and not stream_name.startswith("mp3:") else stream_name
+
+        ns_id = f"nsID_{self._next_ns_num}"
+        self._next_ns_num += 1
+        speaker_key = f"uid_{pub_uid}" if pub_uid else f"sid_{sid}"
+        self._stream_audio_ns[sid] = ns_id
+        if pub_uid:
+            self._uid_audio_ns[pub_uid] = ns_id
+        self._active_audio_streams[ns_id] = {
+            "uid": pub_uid,
+            "speaker_key": speaker_key,
+            "user_name": display_name,
+            "stream_id": sid,
+            "stream_name": stream_name,
+            "play_name": play_name,
+            "is_telephony": is_telephony,
+            "decoder": FlvAudioStreamDecoder(),
+            "created": False,
+            "logged_audio": False,
+        }
+        try:
+            self._ws_send(ws, json.dumps({
+                "type": "NCFunc",
+                "method": "createNetStream",
+                "nsId": ns_id,
+                "mediaAvailable": True,
+                "streamName": stream_name,
+            }))
+        except Exception as exc:
+            self._stop_audio_stream(ws, sid)
+            if self.on_event:
+                self._emit("log", {"level": "warn", "text": f"خطا در اتصال به صدای «{display_name}»: {exc}"})
+
+    def _sync_all_voice_streams(self, ws: websocket.WebSocket) -> None:
+        if not self.receive_voice or not HAS_VOICE_DECODER:
+            return
+        # 1. Subscribe all active VoIP users from public/all/voipUsers
+        for uid, info in list(self.voip_users.items()):
+            if not isinstance(info, dict):
+                continue
+            sid = str(info.get("streamId") or "").strip()
+            uname = str(info.get("userName") or self._user_names.get(str(uid)) or "").strip()
+            if sid:
+                self._ensure_audio_stream(ws, sid, uid=str(uid), user_name=uname)
+        # 2. Also subscribe TelephonyAudio / cameraVoip / voip streams directly from streamList
+        for sid, sdesc in list(self.stream_list.items()):
+            if not isinstance(sdesc, dict):
+                continue
+            stype = str(sdesc.get("streamType") or "").strip()
+            sname = str(sdesc.get("streamName") or "").strip().lower()
+            if "screenshare" in sname or stype.lower() == "screenshare":
+                continue
+            if stype in ("TelephonyAudio", "cameraVoip", "voip", "audio") or sname.startswith(("cameravoip", "voip", "audio")):
+                pub_uid = str(sdesc.get("streamPublisherID") or "").strip()
+                self._ensure_audio_stream(ws, str(sid), uid=pub_uid)
+        self._emit_voip_roster()
+
+    def request_pdf_page(self, ct_id: str, page_1based: int) -> bool:
+        """Render and emit a specific 1-based page of an already-loaded shared PDF."""
+        cid = str(ct_id or "").strip()
+        with self._share_lock:
+            renderer = self._pdf_renderers.get(cid)
+            pod_id = self._pdf_pod_map.get(cid, "")
+        if renderer is None or not renderer.available:
+            return False
+        page_clamped = max(1, min(renderer.page_count, int(page_1based)))
+        self._pdf_pages[cid] = page_clamped
+        ex = self._share_executor
+        gen = self._session_gen
+        if ex is not None:
+            ex.submit(self._render_and_emit_pdf_page, gen, pod_id, cid, page_clamped, False)
+            return True
+        return False
+
+    def _reset_share_state(self) -> None:
+        self._session_gen += 1
+        with self._share_lock:
+            self.share_pods.clear()
+            self.file_share_pods.clear()
+            self.content_db.clear()
+            self.stream_list.clear()
+            self.share_pod_state.clear()
+            self._subscribed_pdf_sos.clear()
+            self._subscribed_wb_sos.clear()
+            self._pdf_pages.clear()
+            self._pdf_pod_map.clear()
+            self._pod_base_image.clear()
+            self._wb_renderers.clear()
+            self._wb_pages.clear()
+            self._wb_meta.clear()
+            self._pod_screen_ns.clear()
+            self._seen_file_share_keys.clear()
+            self._fetched_share_sigs.clear()
+            for r in self._pdf_renderers.values():
+                try:
+                    r.close()
+                except Exception:
+                    pass
+            self._pdf_renderers.clear()
+            for st in self._active_screen_streams.values():
+                dec = st.get("decoder")
+                if dec is not None:
+                    try:
+                        dec.close()
+                    except Exception:
+                        pass
+            self._active_screen_streams.clear()
+
+    def _subscribe_share_pod(self, ws: websocket.WebSocket, pod_id: str, pod_name: str) -> None:
+        if pod_id in self.share_pods:
+            return
+        self.share_pods[pod_id] = pod_name
+        self.share_pod_state[pod_id] = {"ctID": "", "sharerID": "", "last_sig": ""}
+        if self.on_event:
+            self._emit("share_pod_found", {"pod_id": pod_id, "pod_name": pod_name, "pod_type": "FtContent"})
+            self._emit("log", {"level": "info", "text": f"پاد اشتراک‌گذاری پیدا شد: {pod_name} (id={pod_id})"})
+        self._ws_send(ws, json.dumps({
+            "type": "NCFunc",
+            "method": "createAndConnectSharedObject",
+            "soName": f"presenters/all/{pod_id}_Content",
+            "persistence": True,
+        }))
+
+    def _subscribe_file_share_pod(self, ws: websocket.WebSocket, pod_id: str, pod_name: str) -> None:
+        if pod_id in self.file_share_pods:
+            return
+        self.file_share_pods[pod_id] = pod_name
+        if self.on_event:
+            self._emit("share_pod_found", {"pod_id": pod_id, "pod_name": pod_name, "pod_type": "FtFileShare"})
+            self._emit("log", {"level": "info", "text": f"پاد فایل‌های اشتراکی پیدا شد: {pod_name} (id={pod_id})"})
+        self._ws_send(ws, json.dumps({
+            "type": "NCFunc",
+            "method": "createAndConnectSharedObject",
+            "soName": f"presenters/all/FtFileShare_FileInfo_{pod_id}",
+            "persistence": True,
+        }))
+
+    def _stop_screen_stream_for_pod(self, ws: Optional[websocket.WebSocket], pod_id: str) -> None:
+        ns_id = self._pod_screen_ns.pop(pod_id, None)
+        if not ns_id:
+            return
+        st = self._active_screen_streams.pop(ns_id, None)
+        if st and st.get("decoder") is not None:
+            try:
+                st["decoder"].close()
+            except Exception:
+                pass
+        if ws is not None:
+            try:
+                self._ws_send(ws, json.dumps({"type": "NSFunc", "method": "stop", "nsId": ns_id}))
+                self._ws_send(ws, json.dumps({"type": "NCFunc", "method": "destroyNetStream", "nsId": ns_id}))
+            except Exception:
+                pass
+
+    def _start_screen_stream(
+        self,
+        ws: websocket.WebSocket,
+        pod_id: str,
+        ct_id: str,
+        stream_id: str,
+        title: str,
+    ) -> None:
+        if not self.receive_screen_share or not HAS_SHARE_MEDIA:
+            return
+        sdesc = self.stream_list.get(str(stream_id))
+        if not isinstance(sdesc, dict):
+            # Stream metadata may arrive slightly after ContentDb_so; _on_stream_list_sync will retry
+            return
+        stream_name = str(sdesc.get("streamName") or "").strip()
+        if not stream_name:
+            return
+
+        # Already subscribed to this exact screen stream for this pod?
+        existing_ns = self._pod_screen_ns.get(pod_id)
+        if existing_ns and existing_ns in self._active_screen_streams:
+            cur = self._active_screen_streams[existing_ns]
+            if cur.get("stream_name") == stream_name and cur.get("ct_id") == ct_id:
+                return
+            self._stop_screen_stream_for_pod(ws, pod_id)
+
+        ns_id = f"nsID_{self._next_ns_num}"
+        self._next_ns_num += 1
+        pod_name = self.share_pods.get(pod_id, f"Share {pod_id}")
+        self._pod_screen_ns[pod_id] = ns_id
+        self._active_screen_streams[ns_id] = {
+            "pod_id": pod_id,
+            "pod_name": pod_name,
+            "ct_id": ct_id,
+            "stream_id": str(stream_id),
+            "stream_name": stream_name,
+            "title": title or "اشتراک صفحه نمایش استاد",
+            "decoder": FlvVideoStreamDecoder(max_fps=4.0, max_width=1600, jpeg_quality=84),
+            "created": False,
+            "snapshot_emitted": False,
+        }
+        if self.on_event:
+            self._emit("shared_state", {
+                "pod_id": pod_id,
+                "pod_name": pod_name,
+                "ct_id": ct_id,
+                "kind": "screen",
+                "status": "loading",
+                "title": title or "اشتراک صفحه نمایش استاد",
+                "text": "در حال دریافت تصویر زنده صفحه نمایش استاد...",
+            })
+            self._emit("log", {"level": "info", "text": f"دریافت اشتراک صفحه نمایش ({stream_name}) آغاز شد..."})
+        try:
+            self._ws_send(ws, json.dumps({
+                "type": "NCFunc",
+                "method": "createNetStream",
+                "nsId": ns_id,
+                "mediaAvailable": True,
+                "streamName": stream_name,
+            }))
+        except Exception as exc:
+            self._stop_screen_stream_for_pod(ws, pod_id)
+            if self.on_event:
+                self._emit("log", {"level": "warn", "text": f"خطا در شروع دریافت اشتراک صفحه: {exc}"})
+
+    def _handle_ns_sync(self, ws: websocket.WebSocket, obj: Dict[str, Any]) -> None:
+        if obj.get("method") != "onStatus":
+            return
+        ns_id = str(obj.get("nsId") or "")
+        status = obj.get("status") or {}
+        if status.get("code") != "Success" or status.get("description") != "StreamCreated":
+            return
+
+        # 1. Check live screen share video stream
+        st = self._active_screen_streams.get(ns_id)
+        if st and not st.get("created"):
+            st["created"] = True
+            try:
+                self._ws_send(ws, json.dumps({
+                    "type": "NSFunc",
+                    "method": "play",
+                    "nsId": ns_id,
+                    "streamName": st["stream_name"],
+                    "start": -1,
+                    "length": -1,
+                    "reset": 1,
+                    "mediaAvailable": True,
+                }))
+            except Exception as exc:
+                self._stop_screen_stream_for_pod(ws, st["pod_id"])
+                if self.on_event:
+                    self._emit("log", {"level": "warn", "text": f"خطا در پخش اشتراک صفحه: {exc}"})
+            return
+
+        # 2. Check live VoIP audio stream (audio-only: receiveAudio=True, receiveVideo=False)
+        ast = self._active_audio_streams.get(ns_id)
+        if ast and not ast.get("created"):
+            ast["created"] = True
+            try:
+                self._ws_send(ws, json.dumps({
+                    "type": "NSFunc",
+                    "method": "receiveAudio",
+                    "nsId": ns_id,
+                    "action": True,
+                }))
+                self._ws_send(ws, json.dumps({
+                    "type": "NSFunc",
+                    "method": "receiveVideo",
+                    "nsId": ns_id,
+                    "action": False,
+                }))
+                self._ws_send(ws, json.dumps({
+                    "type": "NSFunc",
+                    "method": "play",
+                    "nsId": ns_id,
+                    "streamName": ast["play_name"],
+                    "start": -1,
+                    "length": -1,
+                    "reset": 1,
+                    "mediaAvailable": True,
+                }))
+            except Exception as exc:
+                self._stop_audio_stream(ws, str(ast.get("stream_id") or ""))
+                if self.on_event:
+                    self._emit("log", {"level": "warn", "text": f"خطا در پخش صدای «{ast.get('user_name', '')}»: {exc}"})
+
+    def _handle_ws_binary(self, raw: bytes) -> None:
+        if not self._active_screen_streams and not self._active_audio_streams:
+            return
+        if not HAS_SHARE_MEDIA:
+            return
+        parsed = parse_ws_binary_ns_packet(bytes(raw))
+        if parsed is None:
+            return
+        pkt_type, _ts, ns_id, payload = parsed
+
+        # Live VoIP Audio packet (pkt_type == 3)
+        if pkt_type == NS_PKT_AUDIO:
+            if not self.receive_voice or not HAS_VOICE_DECODER:
+                return
+            ast = self._active_audio_streams.get(ns_id)
+            if not ast:
+                return
+            dec = ast.get("decoder")
+            if dec is None:
+                return
+            decoded_audio = dec.decode_payload(payload)
+            if decoded_audio is None:
+                return
+            pcm_bytes, rms = decoded_audio
+            if not ast.get("logged_audio"):
+                ast["logged_audio"] = True
+                self._emit("log", {
+                    "level": "info",
+                    "text": f"🎙 دریافت صدای «{ast.get('user_name', 'سخنران')}» ({dec.codec_name or 'audio'})",
+                })
+                self._emit_voip_roster()
+            if self.on_audio_pcm is not None:
+                try:
+                    self.on_audio_pcm(
+                        str(ast.get("speaker_key") or ns_id),
+                        str(ast.get("user_name") or "سخنران"),
+                        pcm_bytes,
+                        float(rms),
+                    )
+                except Exception:
+                    pass
+            return
+
+        # Live Screen Share Video packet (pkt_type == 4)
+        if pkt_type != NS_PKT_VIDEO or not self.receive_shared_media or not self.receive_screen_share:
+            return
+        st = self._active_screen_streams.get(ns_id)
+        if not st:
+            return
+        decoder = st.get("decoder")
+        if decoder is None:
+            return
+        decoded = decoder.decode_payload(payload)
+        if decoded is None:
+            return
+        img_bytes, w, h, mime = decoded
+        now_str = datetime.now().strftime("%H:%M:%S")
+        pod_id = st["pod_id"]
+        self._pod_base_image[pod_id] = img_bytes
+        item_payload = {
+            "id": f"screen_{pod_id}_{st['ct_id']}",
+            "pod_id": pod_id,
+            "pod_name": st["pod_name"],
+            "ct_id": st["ct_id"],
+            "kind": "screen",
+            "title": st["title"],
+            "mime": mime,
+            "image_bytes": img_bytes,
+            "width": w,
+            "height": h,
+            "when_str": now_str,
+            "codec": decoder.codec_name,
+            "is_live": True,
+        }
+        if not st.get("snapshot_emitted"):
+            st["snapshot_emitted"] = True
+            self._emit("shared_image", item_payload)
+            self._emit("log", {"level": "info", "text": f"🖥 تصویر صفحه نمایش استاد دریافت شد ({w}×{h}, {decoder.codec_name})"})
+        else:
+            self._emit("shared_frame", item_payload)
+
+    def _build_document_candidate_urls(self, doc: Dict[str, Any], is_pdf: bool) -> List[str]:
+        """Build ordered list of candidate HTTPS URLs for an Adobe Connect document/image."""
+        candidates: List[str] = []
+        params_dict = doc.get("parameters") if isinstance(doc.get("parameters"), dict) else {}
+        ticket = self.launch_params.get("ticket", "")
+
+        def _add(u: str, add_params: bool = True) -> None:
+            if not u:
+                return
+            full = resolve_ac_url(self._base_url, u, extra_params=params_dict if add_params else None)
+            if full and full not in candidates:
+                candidates.append(full)
+
+        the_url = str(doc.get("theUrl") or "").strip()
+        dl_url = str(doc.get("downloadUrl") or "").strip()
+        out_path = str(doc.get("contentOutputPath") or "").strip()
+
+        stripped_dl = ""
+        if dl_url:
+            # Official Adobe Connect HTML5 client getPDFURL(): strips '/system/download?download-url=' and '&name='
+            if "download-url=" in dl_url:
+                try:
+                    qs = urllib.parse.parse_qs(urllib.parse.urlparse(dl_url).query)
+                    inner = (qs.get("download-url") or [""])[0]
+                    if inner:
+                        stripped_dl = inner
+                except Exception:
+                    pass
+            if not stripped_dl:
+                stripped_dl = dl_url.replace("/system/download?download-url=", "").replace("&name=", "")
+
+        if is_pdf:
+            if stripped_dl:
+                _add(stripped_dl, add_params=False)
+            if out_path:
+                base_out = out_path if out_path.endswith("/") else out_path + "/"
+                _add(base_out + "connect.pdf?pdfhtmlclient=true", add_params=True)
+            if the_url:
+                _add(the_url, add_params=True)
+            if dl_url:
+                _add(dl_url + (f"&ticket={ticket}" if ticket and "ticket=" not in dl_url else ""), add_params=False)
+        else:
+            if the_url:
+                _add(the_url, add_params=True)
+            if stripped_dl:
+                _add(stripped_dl, add_params=False)
+            if dl_url:
+                _add(dl_url + (f"&ticket={ticket}" if ticket and "ticket=" not in dl_url else ""), add_params=False)
+            if out_path and doc.get("theName"):
+                base_out = out_path if out_path.endswith("/") else out_path + "/"
+                _add(base_out + urllib.parse.quote(str(doc.get("theName"))), add_params=False)
+
+        return candidates
+
+    def _download_first_valid(
+        self,
+        urls: List[str],
+        expect_pdf: bool = False,
+    ) -> Tuple[Optional[bytes], str, str]:
+        """Try candidate URLs over DirectNetworkConfig until valid image/PDF bytes arrive."""
+        last_err = ""
+        for url in urls:
+            if self._stop:
+                return None, "", "stopped"
+            try:
+                status, ctype, body, final_url = direct_https_get_bytes(
+                    self.net,
+                    url,
+                    session_cookie=self.session,
+                    timeout=25.0,
+                )
+                if status != 200 or not body:
+                    last_err = f"HTTP {status}"
+                    continue
+                if expect_pdf:
+                    if is_pdf_bytes(body) or "pdf" in ctype.lower():
+                        return body, final_url, ""
+                    last_err = f"not-pdf ({ctype})"
+                    continue
+                ok, norm_bytes, _w, _h, _mime = normalize_image_bytes(body)
+                if ok and norm_bytes:
+                    return body, final_url, ""
+                last_err = f"not-image ({ctype}, {len(body)}B)"
+            except Exception as exc:
+                last_err = str(exc)
+        return None, "", last_err or "download-failed"
+
+    def _fetch_and_emit_image(
+        self,
+        gen: int,
+        pod_id: str,
+        ct_id: str,
+        title: str,
+        urls: List[str],
+        kind: str = "image",
+        file_key: str = "",
+    ) -> None:
+        if self._stop or gen != self._session_gen or not HAS_SHARE_MEDIA:
+            return
+        pod_name = self.share_pods.get(pod_id) or self.file_share_pods.get(pod_id) or f"Share {pod_id}"
+        raw, final_url, err = self._download_first_valid(urls, expect_pdf=False)
+        if self._stop or gen != self._session_gen:
+            return
+        if not raw:
+            if self.on_event:
+                self._emit("shared_state", {
+                    "pod_id": pod_id,
+                    "pod_name": pod_name,
+                    "ct_id": ct_id,
+                    "kind": kind,
+                    "status": "error",
+                    "title": title,
+                    "text": f"خطا در دریافت تصویر «{title}»: {err}",
+                })
+                self._emit("log", {"level": "warn", "text": f"دریافت تصویر اشتراکی «{title}» ناموفق بود: {err}"})
+            return
+
+        ok, img_bytes, w, h, mime = normalize_image_bytes(raw)
+        if not ok or not img_bytes:
+            return
+        if pod_id in self.share_pods:
+            self._pod_base_image[pod_id] = img_bytes
+        item_id = f"{kind}_{pod_id}_{ct_id or file_key}_{hashlib.sha1(img_bytes[:4096]).hexdigest()[:10]}"
+        payload = {
+            "id": item_id,
+            "pod_id": pod_id,
+            "pod_name": pod_name,
+            "ct_id": ct_id,
+            "kind": kind,
+            "title": title or "تصویر اشتراک‌گذاری‌شده",
+            "mime": mime,
+            "image_bytes": img_bytes,
+            "width": w,
+            "height": h,
+            "when_str": datetime.now().strftime("%H:%M:%S"),
+            "source_url": final_url,
+            "is_live": False,
+        }
+        self._emit("shared_image", payload)
+        self._emit("log", {"level": "info", "text": f"🖼 تصویر اشتراکی دریافت شد: «{payload['title']}» ({w}×{h})"})
+
+    def _fetch_and_emit_pdf(
+        self,
+        gen: int,
+        pod_id: str,
+        ct_id: str,
+        title: str,
+        urls: List[str],
+        kind: str = "pdf",
+    ) -> None:
+        if self._stop or gen != self._session_gen or not HAS_SHARE_MEDIA:
+            return
+        pod_name = self.share_pods.get(pod_id) or self.file_share_pods.get(pod_id) or f"Share {pod_id}"
+        raw, final_url, err = self._download_first_valid(urls, expect_pdf=True)
+        if self._stop or gen != self._session_gen:
+            return
+        if not raw or not is_pdf_bytes(raw):
+            if self.on_event:
+                self._emit("shared_state", {
+                    "pod_id": pod_id,
+                    "pod_name": pod_name,
+                    "ct_id": ct_id,
+                    "kind": kind,
+                    "status": "error",
+                    "title": title,
+                    "text": f"خطا در دریافت سند PDF «{title}»: {err}",
+                })
+                self._emit("log", {"level": "warn", "text": f"دریافت PDF اشتراکی «{title}» ناموفق بود: {err}"})
+            return
+
+        renderer = PdfSlideRenderer(raw, title=title or "اسلاید / سند PDF")
+        if not renderer.available:
+            renderer.close()
+            if self.on_event:
+                self._emit("log", {"level": "warn", "text": f"سند PDF «{title}» دریافت شد اما رندر صفحه با pypdfium2 ناموفق بود."})
+            return
+
+        with self._share_lock:
+            old_r = self._pdf_renderers.get(ct_id)
+            if old_r is not None:
+                try:
+                    old_r.close()
+                except Exception:
+                    pass
+            self._pdf_renderers[ct_id] = renderer
+            self._pdf_pod_map[ct_id] = pod_id
+            page_num = self._pdf_pages.get(ct_id, 1)
+
+        self._render_and_emit_pdf_page(gen, pod_id, ct_id, page_num, True, source_url=final_url)
+
+    def _render_and_emit_pdf_page(
+        self,
+        gen: int,
+        pod_id: str,
+        ct_id: str,
+        page_1based: int,
+        from_instructor: bool = True,
+        source_url: str = "",
+    ) -> None:
+        if self._stop or gen != self._session_gen:
+            return
+        with self._share_lock:
+            renderer = self._pdf_renderers.get(ct_id)
+        if renderer is None or not renderer.available:
+            return
+        ok, png_bytes, w, h, total_pages = renderer.render_page(page_1based, max_width=1600)
+        if not ok or not png_bytes or self._stop or gen != self._session_gen:
+            return
+        pod_name = self.share_pods.get(pod_id) or self.file_share_pods.get(pod_id) or f"Share {pod_id}"
+        if pod_id in self.share_pods:
+            self._pod_base_image[pod_id] = png_bytes
+        clamped_page = max(1, min(total_pages, int(page_1based)))
+        payload = {
+            "id": f"pdf_{pod_id}_{ct_id}_p{clamped_page}",
+            "pod_id": pod_id,
+            "pod_name": pod_name,
+            "ct_id": ct_id,
+            "kind": "pdf",
+            "title": renderer.title,
+            "mime": "image/png",
+            "image_bytes": png_bytes,
+            "width": w,
+            "height": h,
+            "when_str": datetime.now().strftime("%H:%M:%S"),
+            "source_url": source_url,
+            "page_num": clamped_page,
+            "page_count": total_pages,
+            "is_live": False,
+        }
+        self._emit("shared_image", payload)
+        if from_instructor:
+            self._emit("log", {
+                "level": "info",
+                "text": f"📄 اسلاید / سند «{renderer.title}» — صفحه {clamped_page} از {total_pages}",
+            })
+
+    def _subscribe_whiteboard_so(
+        self,
+        ws: websocket.WebSocket,
+        wb_id: str,
+        pod_id: str,
+        title: str,
+        overlay: bool = False,
+    ) -> None:
+        if not wb_id or not HAS_SHARE_MEDIA:
+            return
+        self._wb_meta[wb_id] = {"pod_id": pod_id, "overlay": overlay, "title": title or "وایت‌بورد کلاس"}
+        if wb_id not in self._wb_renderers:
+            self._wb_renderers[wb_id] = WhiteboardCanvasRenderer()
+        so_name = f"public/all/{wb_id}_WB8"
+        if so_name not in self._subscribed_wb_sos:
+            self._subscribed_wb_sos.add(so_name)
+            self._ws_send(ws, json.dumps({
+                "type": "NCFunc",
+                "method": "createAndConnectSharedObject",
+                "soName": so_name,
+                "persistence": True,
+            }))
+
+    def _emit_whiteboard_render(self, wb_id: str) -> None:
+        renderer = self._wb_renderers.get(wb_id)
+        meta = self._wb_meta.get(wb_id) or {}
+        if renderer is None:
+            return
+        pod_id = str(meta.get("pod_id") or "")
+        is_overlay = bool(meta.get("overlay"))
+        bg = self._pod_base_image.get(pod_id) if is_overlay else None
+        if is_overlay and renderer.shape_count() == 0:
+            return
+        ok, png_bytes, w, h = renderer.render(background_bytes=bg)
+        if not ok or not png_bytes:
+            return
+        pod_name = self.share_pods.get(pod_id, f"Share {pod_id}")
+        page_id = self._wb_pages.get(wb_id, "1")
+        self._emit("shared_image", {
+            "id": f"wb_{pod_id}_{wb_id}_{page_id}",
+            "pod_id": pod_id,
+            "pod_name": pod_name,
+            "ct_id": wb_id,
+            "kind": "whiteboard",
+            "title": str(meta.get("title") or "وایت‌بورد کلاس"),
+            "mime": "image/png",
+            "image_bytes": png_bytes,
+            "width": w,
+            "height": h,
+            "when_str": datetime.now().strftime("%H:%M:%S"),
+            "is_live": False,
+        })
+
+    def _sync_share_pod_content(self, ws: websocket.WebSocket, pod_id: str) -> None:
+        """Inspect active ctID for Share Pod `pod_id` and fetch/subscribe to its visual content."""
+        if not self.receive_shared_media or not HAS_SHARE_MEDIA:
+            return
+        pstate = self.share_pod_state.get(pod_id)
+        if not pstate:
+            return
+        pod_name = self.share_pods.get(pod_id, f"Share {pod_id}")
+        ct_raw = pstate.get("ctID")
+        ct_id = str(ct_raw).strip() if ct_raw is not None else ""
+        try:
+            ct_num = int(float(ct_id)) if ct_id else 0
+        except (TypeError, ValueError):
+            ct_num = 1 if ct_id else 0
+
+        if not ct_id or ct_num <= 0:
+            self._stop_screen_stream_for_pod(ws, pod_id)
+            if pstate.get("last_sig"):
+                pstate["last_sig"] = ""
+                self._emit("shared_state", {
+                    "pod_id": pod_id,
+                    "pod_name": pod_name,
+                    "ct_id": "",
+                    "kind": "none",
+                    "status": "stopped",
+                    "title": "",
+                    "text": "اشتراک‌گذاری متوقف شد.",
+                })
+            return
+
+        cdesc = self.content_db.get(ct_id)
+        if not isinstance(cdesc, dict):
+            return
+
+        share_type = str(cdesc.get("shareType") or "").strip().lower()
+        # Subscribe to overlay whiteboard annotations if attached (wbCTID)
+        wb_overlay_id = str(cdesc.get("wbCTID") or "").strip()
+        if wb_overlay_id and wb_overlay_id not in ("0", "None", "null"):
+            self._subscribe_whiteboard_so(ws, wb_overlay_id, pod_id, "حاشیه‌نویسی روی تصویر", overlay=True)
+
+        if share_type == "screen":
+            sdesc = cdesc.get("screenDescriptor") if isinstance(cdesc.get("screenDescriptor"), dict) else {}
+            stream_id = str(sdesc.get("streamID") or "").strip()
+            pstate["last_sig"] = f"screen:{ct_id}:{stream_id}"
+            if stream_id:
+                self._start_screen_stream(ws, pod_id, ct_id, stream_id, "اشتراک صفحه نمایش استاد")
+            return
+
+        # Non-screen content: stop any active screen stream on this pod
+        self._stop_screen_stream_for_pod(ws, pod_id)
+
+        if share_type == "wb":
+            wdesc = cdesc.get("whiteboardDescriptor") if isinstance(cdesc.get("whiteboardDescriptor"), dict) else {}
+            wtitle = str(wdesc.get("theName") or "وایت‌بورد کلاس").strip()
+            sig = f"wb:{ct_id}"
+            if pstate.get("last_sig") != sig:
+                pstate["last_sig"] = sig
+                self._emit("shared_state", {
+                    "pod_id": pod_id,
+                    "pod_name": pod_name,
+                    "ct_id": ct_id,
+                    "kind": "whiteboard",
+                    "status": "active",
+                    "title": wtitle,
+                    "text": f"وایت‌بورد فعال شد: {wtitle}",
+                })
+            self._subscribe_whiteboard_so(ws, ct_id, pod_id, wtitle, overlay=False)
+            return
+
+        if share_type == "document":
+            doc = cdesc.get("documentDescriptor") if isinstance(cdesc.get("documentDescriptor"), dict) else {}
+            doc_type = str(doc.get("theType") or "").strip().lower()
+            doc_name = str(doc.get("theName") or f"محتوای {ct_id}").strip()
+            doc_suffix = str(doc.get("theSuffix") or "").strip().lower()
+            the_url = str(doc.get("theUrl") or "").strip()
+            dl_url = str(doc.get("downloadUrl") or "").strip()
+
+            is_img = (
+                doc_type == "image"
+                or is_image_filename(doc_name)
+                or is_image_filename(the_url)
+                or (doc_suffix and is_image_filename("x." + doc_suffix.lstrip(".")))
+            )
+            is_pdf = (
+                doc_type == "pdf2swf"
+                or doc_type == "pdf"
+                or is_pdf_filename(doc_name)
+                or is_pdf_filename(the_url)
+                or is_pdf_filename(dl_url)
+                or doc_suffix.lstrip(".") == "pdf"
+            )
+
+            sig = f"doc:{ct_id}:{doc_type}:{the_url}:{dl_url}"
+            if sig in self._fetched_share_sigs and pstate.get("last_sig") == sig:
+                return
+            pstate["last_sig"] = sig
+
+            ex = self._share_executor
+            gen = self._session_gen
+            if is_img:
+                urls = self._build_document_candidate_urls(doc, is_pdf=False)
+                if urls and ex is not None:
+                    self._fetched_share_sigs.add(sig)
+                    self._emit("shared_state", {
+                        "pod_id": pod_id,
+                        "pod_name": pod_name,
+                        "ct_id": ct_id,
+                        "kind": "image",
+                        "status": "loading",
+                        "title": doc_name,
+                        "text": f"در حال دریافت تصویر «{doc_name}»...",
+                    })
+                    ex.submit(self._fetch_and_emit_image, gen, pod_id, ct_id, doc_name, urls, "image")
+            elif is_pdf:
+                pdf_so = f"public/all/{ct_id}_pdfContent8"
+                if pdf_so not in self._subscribed_pdf_sos:
+                    self._subscribed_pdf_sos.add(pdf_so)
+                    self._ws_send(ws, json.dumps({
+                        "type": "NCFunc",
+                        "method": "createAndConnectSharedObject",
+                        "soName": pdf_so,
+                        "persistence": True,
+                    }))
+                urls = self._build_document_candidate_urls(doc, is_pdf=True)
+                if urls and ex is not None:
+                    self._fetched_share_sigs.add(sig)
+                    self._emit("shared_state", {
+                        "pod_id": pod_id,
+                        "pod_name": pod_name,
+                        "ct_id": ct_id,
+                        "kind": "pdf",
+                        "status": "loading",
+                        "title": doc_name,
+                        "text": f"در حال دریافت فایل PDF «{doc_name}»...",
+                    })
+                    ex.submit(self._fetch_and_emit_pdf, gen, pod_id, ct_id, doc_name, urls, "pdf")
+            else:
+                # Slides / PPTX / other non-image content: notify user clearly
+                self._emit("shared_state", {
+                    "pod_id": pod_id,
+                    "pod_name": pod_name,
+                    "ct_id": ct_id,
+                    "kind": doc_type or "document",
+                    "status": "unsupported",
+                    "title": doc_name,
+                    "text": f"محتوای اشتراکی «{doc_name}» ({doc_type or 'document'}) در کلاس فعال است.",
+                })
+
+    def _handle_file_share_sync(self, pod_id: str, change_list: List[Dict[str, Any]]) -> None:
+        if not self.receive_shared_media or not HAS_SHARE_MEDIA:
+            return
+        ex = self._share_executor
+        gen = self._session_gen
+        pod_name = self.file_share_pods.get(pod_id, f"Files {pod_id}")
+        for item in change_list:
+            if not isinstance(item, dict):
+                continue
+            slot, code, val = extract_so_item_value(item)
+            if not slot or code in ("delete", "clear") or not isinstance(val, dict):
+                continue
+            fname = str(val.get("name") or "").strip()
+            dl_url = str(val.get("downloadUrl") or "").strip()
+            sco_id = str(val.get("scoId") or slot).strip()
+            if not fname or not dl_url:
+                continue
+            fkey = f"{pod_id}:{sco_id}:{dl_url}"
+            if fkey in self._seen_file_share_keys:
+                continue
+            self._seen_file_share_keys.add(fkey)
+            full_dl = resolve_ac_url(self._base_url, dl_url)
+            ticket = self.launch_params.get("ticket", "")
+            dl_with_ticket = (
+                full_dl + (f"&ticket={ticket}" if ticket and "ticket=" not in full_dl else "")
+            )
+            self._emit("shared_file", {
+                "pod_id": pod_id,
+                "pod_name": pod_name,
+                "sco_id": sco_id,
+                "name": fname,
+                "size": val.get("size", 0),
+                "download_url": dl_with_ticket,
+            })
+            if ex is None:
+                continue
+            if is_image_filename(fname):
+                candidates = [dl_with_ticket, full_dl]
+                ex.submit(self._fetch_and_emit_image, gen, pod_id, sco_id, fname, candidates, "file_image", fkey)
+            elif is_pdf_filename(fname):
+                candidates = [dl_with_ticket, full_dl]
+                ex.submit(self._fetch_and_emit_pdf, gen, pod_id, f"file_{sco_id}", fname, candidates, "pdf")
+
     def _open_websocket(self, params: Dict[str, str]) -> Tuple[websocket.WebSocket, str]:
         connectors = [c.strip() for c in params["connectors"].split(",") if c.strip()]
         conn_protos = parse_proto_list(params["connector_proto"], "wss", 443)
@@ -1097,11 +2321,20 @@ class AdobeConnectChatWatcher:
         self.chat_pods.clear()
         self.history_responders.clear()
         self._online_users.clear()
+        self._user_names.clear()
         self._pending_greeting = None
+        self._reset_share_state()
+        self._reset_audio_state()
 
         self._emit("status", {"state": "connecting", "text": "در حال دریافت اطلاعات اتاق..."})
         room_title, params = fetch_launch_params(self.net, self.host, self.path, self.session)
         self.room_title = room_title
+        self.launch_params = dict(params)
+        raw_base = str(params.get("basepath") or params.get("basePath") or "").strip()
+        if raw_base.startswith(("http://", "https://")):
+            self._base_url = raw_base
+        else:
+            self._base_url = f"https://{self.host}{self.path}"
         if self.on_event:
             self._emit("room_info", {"room_title": room_title, "user_name": self.my_user_name, "user_id": self.my_user_id})
             self._emit("log", {"level": "info", "text": f"اتاق: {room_title}"})
@@ -1113,6 +2346,7 @@ class AdobeConnectChatWatcher:
 
         ws, rtmp_url = self._open_websocket(params)
         self._active_ws = ws
+        self._share_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="ac_share")
         try:
             self._ws_send(ws, json.dumps({"type": "WSFunc", "method": "startHeartbeat", "value": True}))
             self._ws_send(ws, json.dumps({
@@ -1157,6 +2391,7 @@ class AdobeConnectChatWatcher:
                 last_server_activity = time.time()
 
                 if isinstance(raw, (bytes, bytearray)):
+                    self._handle_ws_binary(bytes(raw))
                     continue
 
                 try:
@@ -1168,13 +2403,17 @@ class AdobeConnectChatWatcher:
                 if mtype == "WSFunc":
                     continue
 
-                if self.debug and mtype in ("NCSink", "SOSync"):
+                if self.debug and mtype in ("NCSink", "SOSync", "NsSync"):
                     so_name = obj.get("name", "")
                     if "gShell_users" not in so_name:
                         if self.on_event:
                             self._emit("log", {"level": "debug", "text": raw[:400]})
                         else:
                             print(f"{Style.DIM}[debug] {raw[:500]}{Style.RESET_ALL}")
+
+                if mtype == "NsSync":
+                    self._handle_ns_sync(ws, obj)
+                    continue
 
                 if mtype == "NCSink":
                     method = obj.get("method")
@@ -1203,10 +2442,10 @@ class AdobeConnectChatWatcher:
                             if lcmd == "accepted":
                                 logged_in = True
                                 if self.on_event:
-                                    self._emit("status", {"state": "connected", "text": "متصل — در حال دریافت چت‌ها"})
-                                    self._emit("log", {"level": "info", "text": "لاگین تایید شد. در حال پیدا کردن پادهای چت..."})
+                                    self._emit("status", {"state": "connected", "text": "متصل — در حال دریافت چت و تصاویر"})
+                                    self._emit("log", {"level": "info", "text": "لاگین تایید شد. در حال پیدا کردن پادهای چت و اشتراک‌گذاری..."})
                                 else:
-                                    print(f"{Fore.GREEN}[+] Login accepted! Discovering chat pods...{Style.RESET_ALL}")
+                                    print(f"{Fore.GREEN}[+] Login accepted! Discovering chat & share pods...{Style.RESET_ALL}")
                                 self._ws_send(ws, json.dumps({
                                     "type": "NCFunc",
                                     "method": "createAndConnectSharedObject",
@@ -1219,6 +2458,33 @@ class AdobeConnectChatWatcher:
                                     "soName": "presenters/all/gShell_users",
                                     "persistence": False,
                                 }))
+                                if self.receive_shared_media:
+                                    self._ws_send(ws, json.dumps({
+                                        "type": "NCFunc",
+                                        "method": "createAndConnectSharedObject",
+                                        "soName": "presenters/all/ContentDb_so",
+                                        "persistence": True,
+                                    }))
+                                if self.receive_shared_media or self.receive_voice:
+                                    self._ws_send(ws, json.dumps({
+                                        "type": "NCFunc",
+                                        "method": "createAndConnectSharedObject",
+                                        "soName": "public/all/streamList",
+                                        "persistence": False,
+                                    }))
+                                if self.receive_voice:
+                                    self._ws_send(ws, json.dumps({
+                                        "type": "NCFunc",
+                                        "method": "createAndConnectSharedObject",
+                                        "soName": "public/all/voipUsers",
+                                        "persistence": False,
+                                    }))
+                                    self._ws_send(ws, json.dumps({
+                                        "type": "NCFunc",
+                                        "method": "createAndConnectSharedObject",
+                                        "soName": "presenters/all/unifiedVoice",
+                                        "persistence": False,
+                                    }))
                             else:
                                 raise RuntimeError(f"Room login rejected: {arg0}")
                         elif cmd == "ejected":
@@ -1269,33 +2535,218 @@ class AdobeConnectChatWatcher:
                 elif mtype == "SOSync":
                     so_name = str(obj.get("name") or "")
                     so_method = obj.get("method")
+                    change_list = obj.get("changeList") or []
+
                     if so_name == "presenters/all/gShell_objects" and so_method == "onSync":
-                        for item in obj.get("changeList") or []:
+                        for item in change_list:
                             if not isinstance(item, dict):
                                 continue
+                            if str(item.get("code") or "").strip().lower() in ("delete", "clear"):
+                                continue
                             pod_id, pod_data = extract_pod_info(item)
-                            if pod_id and isinstance(pod_data, dict) and pod_data.get("type") == "FtChat":
+                            if not pod_id or not isinstance(pod_data, dict):
+                                continue
+                            ptype = pod_data.get("type")
+                            if ptype == "FtChat":
                                 pod_name = str(pod_data.get("name") or f"Chat {pod_id}")
                                 self._subscribe_chat_pod(ws, pod_id, pod_name)
+                            elif ptype == "FtContent" and self.receive_shared_media:
+                                pod_name = str(pod_data.get("name") or f"Share {pod_id}")
+                                self._subscribe_share_pod(ws, pod_id, pod_name)
+                            elif ptype == "FtFileShare" and self.receive_shared_media:
+                                pod_name = str(pod_data.get("name") or f"Files {pod_id}")
+                                self._subscribe_file_share_pod(ws, pod_id, pod_name)
 
                     elif so_name == "presenters/all/gShell_users" and so_method == "onSync":
                         changed = False
-                        for item in obj.get("changeList") or []:
+                        for item in change_list:
                             if not isinstance(item, dict):
                                 continue
-                            code = str(item.get("code") or "")
-                            uid = str(item.get("name") or "").strip()
+                            slot, code, val = extract_so_item_value(item)
+                            uid = str(slot or item.get("name") or "").strip()
                             if code == "clear":
                                 self._online_users.clear()
+                                self._user_names.clear()
                                 changed = True
                             elif uid and code == "delete":
                                 self._online_users.discard(uid)
+                                self._user_names.pop(uid, None)
                                 changed = True
                             elif uid and code in ("change", "success", "add"):
                                 self._online_users.add(uid)
+                                if isinstance(val, dict):
+                                    uname = str(val.get("fullName") or val.get("name") or "").strip()
+                                    if uname:
+                                        self._user_names[uid] = uname
                                 changed = True
                         if changed and self.on_event:
                             self._emit("user_count", {"count": len(self._online_users)})
+
+                    elif so_name == "presenters/all/ContentDb_so" and so_method == "onSync":
+                        updated_ct_ids: Set[str] = set()
+                        for item in change_list:
+                            if not isinstance(item, dict):
+                                continue
+                            slot, code, val = extract_so_item_value(item)
+                            if code == "clear":
+                                self.content_db.clear()
+                            elif slot and code == "delete":
+                                self.content_db.pop(slot, None)
+                            elif slot and isinstance(val, dict):
+                                self.content_db[slot] = val
+                                updated_ct_ids.add(slot)
+                        if updated_ct_ids:
+                            for pid, pstate in list(self.share_pod_state.items()):
+                                active_ct = str(pstate.get("ctID") or "").strip()
+                                if active_ct and active_ct in updated_ct_ids:
+                                    self._sync_share_pod_content(ws, pid)
+
+                    elif so_name == "public/all/streamList" and so_method == "onSync":
+                        updated_streams: Set[str] = set()
+                        for item in change_list:
+                            if not isinstance(item, dict):
+                                continue
+                            slot, code, val = extract_so_item_value(item)
+                            if code == "clear":
+                                self.stream_list.clear()
+                                for sid in list(self._stream_audio_ns.keys()):
+                                    self._stop_audio_stream(ws, sid)
+                            elif slot and code == "delete":
+                                self.stream_list.pop(slot, None)
+                                self._stop_audio_stream(ws, slot)
+                                for pid, ns_id in list(self._pod_screen_ns.items()):
+                                    st = self._active_screen_streams.get(ns_id)
+                                    if st and st.get("stream_id") == slot:
+                                        self._stop_screen_stream_for_pod(ws, pid)
+                            elif slot and isinstance(val, dict):
+                                self.stream_list[slot] = val
+                                updated_streams.add(slot)
+                        if updated_streams:
+                            for pid, pstate in list(self.share_pod_state.items()):
+                                active_ct = str(pstate.get("ctID") or "").strip()
+                                cdesc = self.content_db.get(active_ct)
+                                if isinstance(cdesc, dict) and str(cdesc.get("shareType") or "").lower() == "screen":
+                                    self._sync_share_pod_content(ws, pid)
+                            if self.receive_voice:
+                                self._sync_all_voice_streams(ws)
+
+                    elif so_name == "public/all/voipUsers" and so_method == "onSync":
+                        for item in change_list:
+                            if not isinstance(item, dict):
+                                continue
+                            slot, code, val = extract_so_item_value(item)
+                            if code == "clear":
+                                self.voip_users.clear()
+                                for sid in list(self._stream_audio_ns.keys()):
+                                    self._stop_audio_stream(ws, sid)
+                            elif slot and code == "delete":
+                                self.voip_users.pop(slot, None)
+                                self._stop_audio_stream_for_uid(ws, slot)
+                            elif slot and isinstance(val, dict):
+                                self.voip_users[slot] = val
+                                sid = str(val.get("streamId") or "").strip()
+                                uname = str(val.get("userName") or self._user_names.get(slot) or "").strip()
+                                if sid and self.receive_voice:
+                                    self._ensure_audio_stream(ws, sid, uid=slot, user_name=uname)
+                        self._emit_voip_roster()
+
+                    elif so_name == "presenters/all/unifiedVoice" and so_method == "onSync":
+                        if self.receive_voice:
+                            self._sync_all_voice_streams(ws)
+
+                    elif so_name.startswith("presenters/all/") and so_name.endswith("_Content") and so_method == "onSync":
+                        pod_id = so_name[len("presenters/all/") : -len("_Content")]
+                        pstate = self.share_pod_state.setdefault(pod_id, {"ctID": "", "sharerID": "", "last_sig": ""})
+                        relevant = False
+                        for item in change_list:
+                            if not isinstance(item, dict):
+                                continue
+                            slot, code, val = extract_so_item_value(item)
+                            if code == "clear":
+                                pstate["ctID"] = ""
+                                pstate["sharerID"] = ""
+                                relevant = True
+                            elif slot in ("ctID", "sharerID"):
+                                pstate[slot] = "" if code == "delete" else val
+                                relevant = True
+                        if relevant:
+                            self._sync_share_pod_content(ws, pod_id)
+
+                    elif so_name.startswith("presenters/all/FtFileShare_FileInfo_") and so_method == "onSync":
+                        pod_id = so_name[len("presenters/all/FtFileShare_FileInfo_") :]
+                        self._handle_file_share_sync(pod_id, change_list)
+
+                    elif so_name.startswith("public/all/") and so_name.endswith("_pdfContent8") and so_method == "onSync":
+                        ct_id = so_name[len("public/all/") : -len("_pdfContent8")]
+                        for item in change_list:
+                            if not isinstance(item, dict):
+                                continue
+                            slot, code, val = extract_so_item_value(item)
+                            if slot == "memento" and code not in ("delete", "clear") and val:
+                                new_page = extract_pdf_page_from_memento(val, default_page=1)
+                                prev_page = self._pdf_pages.get(ct_id)
+                                self._pdf_pages[ct_id] = new_page
+                                if new_page != prev_page:
+                                    with self._share_lock:
+                                        has_r = ct_id in self._pdf_renderers
+                                        pod_id = self._pdf_pod_map.get(ct_id, "")
+                                    if has_r and self._share_executor is not None:
+                                        self._share_executor.submit(
+                                            self._render_and_emit_pdf_page,
+                                            self._session_gen,
+                                            pod_id,
+                                            ct_id,
+                                            new_page,
+                                            True,
+                                        )
+
+                    elif so_name.startswith("public/all/") and "_WB8" in so_name and so_method == "onSync":
+                        rest = so_name[len("public/all/") :]
+                        if rest.endswith("_WB8"):
+                            wb_id = rest[: -len("_WB8")]
+                            for item in change_list:
+                                if not isinstance(item, dict):
+                                    continue
+                                slot, code, val = extract_so_item_value(item)
+                                if slot == "currentPage" and val is not None and code not in ("delete", "clear"):
+                                    page_id = str(val).strip()
+                                    if page_id and self._wb_pages.get(wb_id) != page_id:
+                                        self._wb_pages[wb_id] = page_id
+                                        r = self._wb_renderers.get(wb_id)
+                                        if r is not None:
+                                            r.clear()
+                                        shapes_so = f"public/all/{wb_id}_WB8_{page_id}"
+                                        if shapes_so not in self._subscribed_wb_sos:
+                                            self._subscribed_wb_sos.add(shapes_so)
+                                            self._ws_send(ws, json.dumps({
+                                                "type": "NCFunc",
+                                                "method": "createAndConnectSharedObject",
+                                                "soName": shapes_so,
+                                                "persistence": True,
+                                            }))
+                        else:
+                            wb_id, _sep, page_id = rest.partition("_WB8_")
+                            if wb_id and self._wb_pages.get(wb_id, page_id) == page_id:
+                                r = self._wb_renderers.get(wb_id)
+                                if r is not None:
+                                    wb_changed = False
+                                    for item in change_list:
+                                        if not isinstance(item, dict):
+                                            continue
+                                        slot, code, val = extract_so_item_value(item)
+                                        if slot in ("tID", "lastDepthOnPage"):
+                                            continue
+                                        if code == "clear":
+                                            r.clear()
+                                            wb_changed = True
+                                        elif slot and code == "delete":
+                                            r.set_shape(slot, None)
+                                            wb_changed = True
+                                        elif slot and isinstance(val, dict):
+                                            r.set_shape(slot, val)
+                                            wb_changed = True
+                                    if wb_changed and self._share_executor is not None:
+                                        self._share_executor.submit(self._emit_whiteboard_render, wb_id)
 
                     elif so_name.startswith("public/all/") and so_name.endswith("_message"):
                         pod_id = so_name[len("public/all/") : -len("_message")]
@@ -1314,6 +2765,15 @@ class AdobeConnectChatWatcher:
                                     print(f"{Fore.YELLOW}[!] Chat history cleared by host/presenter (pod {pod_id}).{Style.RESET_ALL}")
         finally:
             self._active_ws = None
+            ex = self._share_executor
+            self._share_executor = None
+            self._reset_share_state()
+            self._reset_audio_state()
+            if ex is not None:
+                try:
+                    ex.shutdown(wait=False, cancel_futures=True)
+                except Exception:
+                    pass
             try:
                 ws.close()
             except Exception:

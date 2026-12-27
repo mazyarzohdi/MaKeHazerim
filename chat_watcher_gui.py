@@ -81,6 +81,7 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import (
     QAbstractButton,
     QApplication,
+    QCheckBox,
     QComboBox,
     QFileDialog,
     QFrame,
@@ -97,6 +98,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QScrollArea,
     QSizePolicy,
+    QSlider,
     QSpinBox,
     QStackedWidget,
     QStyledItemDelegate,
@@ -104,8 +106,10 @@ from PySide6.QtWidgets import (
     QTextBrowser,
     QVBoxLayout,
     QWidget,
+    QWidgetAction,
 )
 
+from ac_audio_player import LiveClassAudioMixer
 from chat_watcher import (
     AdobeConnectChatWatcher,
     DirectNetworkConfig,
@@ -127,6 +131,7 @@ from gemini_live import (
 from gemini_live_ui import GeminiLiveTabWidget
 from quiz_ui import QuizzesTabWidget
 from reports_ui import ReportsTabWidget
+from share_viewer_ui import ChatSharePreviewBar, ShareViewerTabWidget
 from vadana_automation import (
     evaluate_schedule,
     format_jalali_full,
@@ -136,7 +141,7 @@ from vadana_automation import (
 )
 
 APP_NAME = "ما که حاضریم"
-APP_VERSION = "0.1.0"
+APP_VERSION = "0.1.1"
 
 
 def _resolve_app_dirs() -> tuple[Path, Path]:
@@ -616,6 +621,58 @@ def make_line_icon(name: str, color_hex: str, size: int = 18, stroke: float = 1.
         p.drawLine(QPointF(8.0, 3.8), QPointF(12.0, 3.8))
         p.drawLine(QPointF(12.0, 3.8), QPointF(13.2, 5.8))
         p.drawEllipse(QPointF(10.0, 11.1), 2.7, 2.7)
+    elif name == "image":
+        p.drawRoundedRect(QRectF(2.8, 3.8, 14.4, 12.4), 2.4, 2.4)
+        p.drawEllipse(QPointF(7.0, 7.6), 1.4, 1.4)
+        path = QPainterPath()
+        path.moveTo(4.0, 14.4)
+        path.lineTo(8.4, 10.4)
+        path.lineTo(11.0, 12.8)
+        path.lineTo(13.6, 9.6)
+        path.lineTo(16.0, 14.4)
+        p.drawPath(path)
+    elif name == "screen":
+        p.drawRoundedRect(QRectF(2.8, 3.6, 14.4, 9.8), 2.0, 2.0)
+        p.drawLine(QPointF(10.0, 13.4), QPointF(10.0, 16.4))
+        p.drawLine(QPointF(6.6, 16.4), QPointF(13.4, 16.4))
+    elif name == "whiteboard":
+        p.drawRoundedRect(QRectF(3.0, 3.6, 14.0, 10.0), 2.0, 2.0)
+        p.drawLine(QPointF(6.4, 10.4), QPointF(10.0, 7.2))
+        p.drawLine(QPointF(10.0, 7.2), QPointF(13.6, 10.0))
+        p.drawLine(QPointF(7.0, 13.6), QPointF(5.4, 16.8))
+        p.drawLine(QPointF(13.0, 13.6), QPointF(14.6, 16.8))
+    elif name == "volume_on":
+        path = QPainterPath()
+        path.moveTo(3.2, 7.8)
+        path.lineTo(6.4, 7.8)
+        path.lineTo(10.2, 4.4)
+        path.lineTo(10.2, 15.6)
+        path.lineTo(6.4, 12.2)
+        path.lineTo(3.2, 12.2)
+        path.closeSubpath()
+        p.drawPath(path)
+        p.drawArc(QRectF(10.0, 6.8, 4.4, 6.4), -50 * 16, 100 * 16)
+        p.drawArc(QRectF(11.6, 4.8, 5.8, 10.4), -52 * 16, 104 * 16)
+    elif name == "volume_off":
+        path = QPainterPath()
+        path.moveTo(3.2, 7.8)
+        path.lineTo(6.4, 7.8)
+        path.lineTo(10.2, 4.4)
+        path.lineTo(10.2, 15.6)
+        path.lineTo(6.4, 12.2)
+        path.lineTo(3.2, 12.2)
+        path.closeSubpath()
+        p.drawPath(path)
+        p.drawLine(QPointF(12.8, 7.4), QPointF(17.2, 12.6))
+        p.drawLine(QPointF(17.2, 7.4), QPointF(12.8, 12.6))
+    elif name == "mic":
+        p.drawRoundedRect(QRectF(7.4, 3.2, 5.2, 8.2), 2.6, 2.6)
+        p.drawArc(QRectF(5.2, 6.8, 9.6, 7.6), 190 * 16, 160 * 16)
+        p.drawLine(QPointF(10.0, 14.4), QPointF(10.0, 17.0))
+        p.drawLine(QPointF(7.4, 17.0), QPointF(12.6, 17.0))
+    elif name == "chevron_down":
+        p.drawLine(QPointF(5.4, 8.0), QPointF(10.0, 12.6))
+        p.drawLine(QPointF(10.0, 12.6), QPointF(14.6, 8.0))
     elif name == "copy":
         p.drawRoundedRect(QRectF(6.8, 6.2, 9.2, 10.2), 2.0, 2.0)
         p.drawLine(QPointF(13.0, 6.2), QPointF(13.0, 4.4))
@@ -1129,7 +1186,7 @@ def make_default_account_dict(
         "color": color,
         "url": "",
         "session_override": "",
-        "auto_repeat": True,
+        "auto_repeat": False,
         "repeat_count": 3,
         "repeat_window": 60,
         "repeat_cooldown": 120,
@@ -1167,7 +1224,7 @@ class AccountRuntime:
     color: str
     url: str = ""
     session_override: str = ""
-    auto_repeat: bool = True
+    auto_repeat: bool = False
     repeat_count: int = 3
     repeat_window: int = 60
     repeat_cooldown: int = 120
@@ -1186,6 +1243,13 @@ class AccountRuntime:
     auto_sent_count: int = 0
     online_users_count: int = 0
     found_pods: List[str] = field(default_factory=list)
+    found_share_pods: List[str] = field(default_factory=list)
+    shared_images: List[Dict[str, Any]] = field(default_factory=list)
+    active_shared_id: str = ""
+    share_status: Dict[str, Any] = field(default_factory=dict)
+    unread_shared_count: int = 0
+    voice_speakers: List[Dict[str, Any]] = field(default_factory=list)
+    voice_live_activity: List[Dict[str, Any]] = field(default_factory=list)
     room_title: str = ""
     is_connected: bool = False
     is_connecting: bool = False
@@ -1212,7 +1276,7 @@ class AccountRuntime:
             color=col,
             url=str(data.get("url") or ""),
             session_override=str(data.get("session_override") or ""),
-            auto_repeat=bool(data.get("auto_repeat", True)),
+            auto_repeat=bool(data.get("auto_repeat", False)),
             repeat_count=max(2, min(20, int(data.get("repeat_count", 3)))),
             repeat_window=max(5, min(600, int(data.get("repeat_window", 60)))),
             repeat_cooldown=max(0, min(600, int(data.get("repeat_cooldown", 120)))),
@@ -1267,6 +1331,11 @@ def load_settings() -> Dict[str, Any]:
         "mute_my_notify": True,
         "font_size": 10,
         "debug_protocol": False,
+        "receive_screen_share": True,
+        "voice_enabled": True,
+        "voice_muted": False,
+        "voice_volume": 100,
+        "voice_active_account_only": True,
         "active_account_id": "acc_1",
         "accounts": [make_default_account_dict("acc_1", "اکانت ۱", ACCOUNT_COLORS[0])],
     }
@@ -1380,7 +1449,7 @@ class WatcherWorker(QObject):
         log_path: Optional[Path],
         auto_reconnect: bool,
         debug: bool,
-        auto_repeat: bool = True,
+        auto_repeat: bool = False,
         repeat_count: int = 3,
         repeat_window: float = 60.0,
         repeat_cooldown: float = 120.0,
@@ -1388,6 +1457,9 @@ class WatcherWorker(QObject):
         greeting_enabled: bool = False,
         greeting_text: str = "",
         greeting_already_sent: bool = False,
+        receive_screen_share: bool = True,
+        receive_voice: bool = True,
+        on_audio_pcm: Optional[Any] = None,
     ) -> None:
         super().__init__()
         self.account_id = account_id
@@ -1408,6 +1480,9 @@ class WatcherWorker(QObject):
         self.greeting_enabled = greeting_enabled
         self.greeting_text = greeting_text
         self.greeting_already_sent = greeting_already_sent
+        self.receive_screen_share = bool(receive_screen_share)
+        self.receive_voice = bool(receive_voice)
+        self.on_audio_pcm = on_audio_pcm
         self._watcher: Optional[AdobeConnectChatWatcher] = None
         self._stop_requested = False
 
@@ -1446,8 +1521,31 @@ class WatcherWorker(QObject):
             return False
         return self._watcher.send_manual_message(text)
 
+    def set_receive_screen_share(self, enabled: bool) -> None:
+        self.receive_screen_share = bool(enabled)
+        if self._watcher is not None:
+            self._watcher.set_receive_screen_share(self.receive_screen_share)
+
+    def set_receive_voice(self, enabled: bool) -> None:
+        self.receive_voice = bool(enabled)
+        if self._watcher is not None:
+            self._watcher.set_receive_voice(self.receive_voice)
+
+    def request_pdf_page(self, ct_id: str, page_1based: int) -> bool:
+        if self._watcher is None:
+            return False
+        return self._watcher.request_pdf_page(ct_id, page_1based)
+
     def _on_event(self, event_type: str, payload: Dict[str, Any]) -> None:
         self.event_received.emit(self.account_id, self.run_id, event_type, payload)
+
+    def _on_audio_pcm(self, speaker_key: str, speaker_name: str, pcm_bytes: bytes, rms: float) -> None:
+        if self._stop_requested or self.on_audio_pcm is None:
+            return
+        try:
+            self.on_audio_pcm(self.account_id, speaker_key, speaker_name, pcm_bytes, rms)
+        except Exception:
+            pass
 
     def run(self) -> None:
         try:
@@ -1500,6 +1598,10 @@ class WatcherWorker(QObject):
             greeting_enabled=self.greeting_enabled,
             greeting_text=self.greeting_text,
             greeting_already_sent=self.greeting_already_sent,
+            receive_shared_media=True,
+            receive_screen_share=self.receive_screen_share,
+            receive_voice=self.receive_voice,
+            on_audio_pcm=self._on_audio_pcm,
         )
         try:
             self._watcher.run_forever()
@@ -1567,6 +1669,15 @@ class ChatWatcherWindow(QMainWindow):
         self._adapter_worker: Optional[AdapterRefreshWorker] = None
         self._retiring_adapter_workers: List[QThread] = []
         self._gemini_tool_dispatch.connect(self._on_gemini_tool_dispatch, Qt.ConnectionType.QueuedConnection)
+
+        # Multi-speaker live VoIP audio mixer (24 kHz Mono Int16 via QtMultimedia)
+        self.audio_mixer = LiveClassAudioMixer(self) if LiveClassAudioMixer is not None else None
+        if self.audio_mixer is not None:
+            self.audio_mixer.set_muted(bool(self.settings.get("voice_muted", False)))
+            self.audio_mixer.set_volume(max(0, min(150, int(self.settings.get("voice_volume", 100)))) / 100.0)
+            self.audio_mixer.set_active_account(self.active_account_id)
+            self.audio_mixer.set_active_account_only(bool(self.settings.get("voice_active_account_only", True)))
+            self.audio_mixer.speakers_changed.connect(self._on_mixer_speakers_changed)
 
         self._build_ui()
         self._build_tray()
@@ -1801,11 +1912,25 @@ class ChatWatcherWindow(QMainWindow):
         sb_lay.addSpacing(3)
 
         # Nav Pills (internal RTL QHBoxLayout guarantees pixel-accurate right alignment under Fusion)
+        # Visual sidebar order places "تصاویر کلاس" (page 7) directly under "چت زنده" (page 0)
+        # while preserving all existing QStackedWidget page indices (0..6).
         self.nav_buttons: List[QPushButton] = []
         self._nav_icon_labels: List[QLabel] = []
         self._nav_text_labels: List[QLabel] = []
-        self._nav_icon_names = ["chat_solid", "clock", "automation", "quiz", "report", "gemini", "gear"]
-        for idx, label in enumerate(("چت زنده", "اتصال و تایمر", "اتوماسیون", "آزمون‌ها", "گزارشات ربات", "Gemini Live", "ربات و تنظیمات")):
+        self._nav_page_ids: List[int] = [0, 7, 1, 2, 3, 4, 5, 6]
+        self._nav_icon_names = ["chat_solid", "image", "clock", "automation", "quiz", "report", "gemini", "gear"]
+        self._nav_share_badge: Optional[QLabel] = None
+        nav_specs = (
+            (0, "چت زنده"),
+            (7, "تصاویر کلاس"),
+            (1, "اتصال و تایمر"),
+            (2, "اتوماسیون"),
+            (3, "آزمون‌ها"),
+            (4, "گزارشات ربات"),
+            (5, "Gemini Live"),
+            (6, "ربات و تنظیمات"),
+        )
+        for page_id, label in nav_specs:
             btn = QPushButton()
             btn.setObjectName("NavBtn")
             btn.setCheckable(True)
@@ -1830,7 +1955,17 @@ class ChatWatcherWindow(QMainWindow):
             bl.addWidget(txt_lbl)
             bl.addStretch(1)
 
-            btn.clicked.connect(lambda _=False, i=idx: self._switch_page(i))
+            if page_id == 7:
+                badge = QLabel("")
+                badge.setFixedHeight(17)
+                badge.setMinimumWidth(17)
+                badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                badge.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+                badge.setVisible(False)
+                bl.addWidget(badge)
+                self._nav_share_badge = badge
+
+            btn.clicked.connect(lambda _=False, pid=page_id: self._switch_page(pid))
             self.nav_buttons.append(btn)
             self._nav_icon_labels.append(ico_lbl)
             self._nav_text_labels.append(txt_lbl)
@@ -1978,6 +2113,32 @@ class ChatWatcherWindow(QMainWindow):
         self.header_timer_pill.setVisible(False)
         hl.addWidget(self.header_timer_pill, 0, Qt.AlignmentFlag.AlignVCenter)
 
+        # Compact Live Class Voice Control Pill + Audio Settings Popover
+        voice_group = QHBoxLayout()
+        voice_group.setContentsMargins(0, 0, 0, 0)
+        voice_group.setSpacing(3)
+
+        self.header_voice_btn = QPushButton(" صدای کلاس")
+        self.header_voice_btn.setObjectName("GeminiHeaderBtn")
+        self.header_voice_btn.setFixedHeight(28)
+        self.header_voice_btn.setIconSize(QSize(14, 14))
+        self.header_voice_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.header_voice_btn.setToolTip("کلیک برای بی‌صدا/پخش صدای جلسه (Ctrl+Shift+M) • راست‌کلیک برای تنظیمات ولوم")
+        self.header_voice_btn.clicked.connect(self._toggle_voice_mute)
+        self.header_voice_btn.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.header_voice_btn.customContextMenuRequested.connect(lambda _p: self._show_voice_popover())
+
+        self.header_voice_menu_btn = QPushButton()
+        self.header_voice_menu_btn.setObjectName("MiniIconBtn")
+        self.header_voice_menu_btn.setFixedSize(24, 28)
+        self.header_voice_menu_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.header_voice_menu_btn.setToolTip("تنظیم ولوم، دریافت صدا و لیست سخنران‌ها")
+        self.header_voice_menu_btn.clicked.connect(self._show_voice_popover)
+
+        voice_group.addWidget(self.header_voice_btn)
+        voice_group.addWidget(self.header_voice_menu_btn)
+        hl.addLayout(voice_group)
+
         self.header_gemini_btn = QPushButton(" دستیار جمنای")
         self.header_gemini_btn.setObjectName("GeminiHeaderBtn")
         self.header_gemini_btn.setCheckable(True)
@@ -2067,6 +2228,21 @@ class ChatWatcherWindow(QMainWindow):
         self._gemini_page_lay.addWidget(self.gemini_tab)
         self.pages.addWidget(self._gemini_page_host)
         self.pages.addWidget(self._build_settings_page())
+        # Page 7: Shared Images / PDF Slides / Whiteboard / Live Screen Viewer
+        self.share_tab = ShareViewerTabWidget(
+            app_dir=APP_DIR,
+            theme_getter=self._t,
+            icon_factory=make_line_icon,
+            card_factory=GlassCard,
+            toggle_factory=GlassToggle,
+        )
+        self.share_tab.set_screen_share_checked(bool(self.settings.get("receive_screen_share", True)))
+        self.share_tab.ask_gemini_requested.connect(self._ask_gemini_on_shared_image)
+        self.share_tab.pdf_page_requested.connect(self._on_share_pdf_page_requested)
+        self.share_tab.screen_share_toggled.connect(self._on_share_screen_toggled)
+        self.share_tab.snapshot_requested.connect(self._on_share_snapshot_requested)
+        self.share_tab.clear_history_requested.connect(self._clear_shared_images)
+        self.pages.addWidget(self.share_tab)
         lay.addWidget(self.pages, 1)
         return center
 
@@ -2135,6 +2311,57 @@ class ChatWatcherWindow(QMainWindow):
         tb.addWidget(self.clear_chat_btn)
         tb.addWidget(self.export_btn)
         lay.addWidget(tb_frame)
+
+        # Live Voice Speakers Strip inside Live Chat (auto-shown when anyone has mic / speaks)
+        self.voice_speakers_bar = QFrame()
+        self.voice_speakers_bar.setObjectName("SubStrip")
+        self.voice_speakers_bar.setVisible(False)
+        vb_lay = QHBoxLayout(self.voice_speakers_bar)
+        vb_lay.setContentsMargins(14, 6, 14, 6)
+        vb_lay.setSpacing(6)
+
+        self._voice_bar_ico = QLabel()
+        self._voice_bar_ico.setFixedSize(16, 16)
+        vb_lay.addWidget(self._voice_bar_ico)
+
+        self._voice_chips_wrap = QWidget()
+        self._voice_chips_wrap.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self._voice_chips_lay = QHBoxLayout(self._voice_chips_wrap)
+        self._voice_chips_lay.setContentsMargins(0, 0, 0, 0)
+        self._voice_chips_lay.setSpacing(6)
+        vb_lay.addWidget(self._voice_chips_wrap, 1)
+
+        self._voice_bar_vol = QSlider(Qt.Orientation.Horizontal)
+        self._voice_bar_vol.setObjectName("VoiceSlider")
+        self._voice_bar_vol.setLayoutDirection(Qt.LayoutDirection.LeftToRight)
+        self._voice_bar_vol.setRange(0, 150)
+        self._voice_bar_vol.setValue(max(0, min(150, int(self.settings.get("voice_volume", 100)))))
+        self._voice_bar_vol.setFixedWidth(84)
+        self._voice_bar_vol.setToolTip("میزان صدای جلسه (تا ۱۵۰٪ تقویت)")
+        self._voice_bar_vol.valueChanged.connect(self._on_voice_volume_changed)
+        vb_lay.addWidget(self._voice_bar_vol)
+
+        self._voice_bar_mute_btn = QPushButton()
+        self._voice_bar_mute_btn.setObjectName("MiniIconBtn")
+        self._voice_bar_mute_btn.setFixedSize(26, 26)
+        self._voice_bar_mute_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._voice_bar_mute_btn.setToolTip("بی‌صدا / پخش صدای جلسه")
+        self._voice_bar_mute_btn.clicked.connect(self._toggle_voice_mute)
+        vb_lay.addWidget(self._voice_bar_mute_btn)
+
+        lay.addWidget(self.voice_speakers_bar)
+
+        # Collapsible Shared Image / Screen Preview Strip right inside Live Chat
+        self.chat_share_bar = ChatSharePreviewBar(
+            theme_getter=self._t,
+            icon_factory=make_line_icon,
+            card_factory=GlassCard,
+        )
+        self.chat_share_bar.open_full_requested.connect(lambda: self._switch_page(7))
+        self.chat_share_bar.copy_requested.connect(lambda: self.share_tab.copy_current_image() if hasattr(self, "share_tab") else None)
+        self.chat_share_bar.save_requested.connect(lambda: self.share_tab.save_current_image() if hasattr(self, "share_tab") else None)
+        self.chat_share_bar.ask_gemini_requested.connect(lambda: self.share_tab.ask_gemini_current_image() if hasattr(self, "share_tab") else None)
+        lay.addWidget(self.chat_share_bar)
 
         # Bubble Feed (QListView + custom frosted bubble delegate)
         feed_stack = QWidget()
@@ -3010,7 +3237,9 @@ class ChatWatcherWindow(QMainWindow):
         QShortcut(QKeySequence("Ctrl+5"), self, activated=lambda: self._switch_page(4))
         QShortcut(QKeySequence("Ctrl+6"), self, activated=lambda: self._switch_page(5))
         QShortcut(QKeySequence("Ctrl+7"), self, activated=lambda: self._switch_page(6))
+        QShortcut(QKeySequence("Ctrl+8"), self, activated=lambda: self._switch_page(7))
         QShortcut(QKeySequence("Ctrl+Shift+G"), self, activated=self._toggle_gemini_drawer)
+        QShortcut(QKeySequence("Ctrl+Shift+M"), self, activated=self._toggle_voice_mute)
         QShortcut(QKeySequence("Ctrl+Tab"), self, activated=self._cycle_next_account)
 
     # ------------------------------------------------------------------ Styling
@@ -3434,6 +3663,24 @@ class ChatWatcherWindow(QMainWindow):
         }}
         QScrollBar::handle:vertical:hover {{ background: {t['scroll_hover']}; }}
         QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0; }}
+        QSlider#VoiceSlider::groove:horizontal {{
+            height: 4px;
+            border-radius: 2px;
+            background: {t['input_border']};
+        }}
+        QSlider#VoiceSlider::sub-page:horizontal {{
+            height: 4px;
+            border-radius: 2px;
+            background: {t['accent_soft']};
+        }}
+        QSlider#VoiceSlider::handle:horizontal {{
+            background: {t['accent_soft']};
+            border: 1px solid {t['nav_active_border']};
+            width: 12px;
+            height: 12px;
+            margin: -4px 0;
+            border-radius: 6px;
+        }}
         """
         self.setStyleSheet(qss)
         self._refresh_icons()
@@ -3448,6 +3695,12 @@ class ChatWatcherWindow(QMainWindow):
             self.reports_tab.apply_theme()
         if hasattr(self, "gemini_tab"):
             self.gemini_tab.apply_theme()
+        if hasattr(self, "share_tab"):
+            self.share_tab.apply_theme()
+        if hasattr(self, "chat_share_bar"):
+            self.chat_share_bar.apply_theme()
+        self._update_voice_ui()
+        self._update_share_nav_badge()
         self._rebuild_account_switchers()
         self._sync_header_account_pill()
         self.chat_list.viewport().update()
@@ -3545,11 +3798,18 @@ class ChatWatcherWindow(QMainWindow):
         self._apply_responsive_layout()
         self.pages.setCurrentIndex(idx)
         for i, btn in enumerate(self.nav_buttons):
-            btn.setChecked(i == idx)
+            btn.setChecked(self._nav_page_ids[i] == idx)
         if idx == 0 and self._cur_acc.unread_count > 0:
             self._cur_acc.unread_count = 0
             self._rebuild_account_switchers()
             self._update_tray_badge()
+        elif idx == 7:
+            if self._cur_acc.unread_shared_count > 0:
+                self._cur_acc.unread_shared_count = 0
+                self._update_share_nav_badge()
+            if hasattr(self, "share_tab"):
+                acc = self._cur_acc
+                self.share_tab.sync_account_state(acc.label, acc.shared_images, acc.active_shared_id, acc.share_status)
         elif idx == 2 and hasattr(self, "automation_tab"):
             self.automation_tab.refresh_all_accounts_overview()
         elif idx == 4 and hasattr(self, "reports_tab"):
@@ -3668,6 +3928,10 @@ class ChatWatcherWindow(QMainWindow):
 
         self._update_status_visuals(acc.current_state)
         self._rerender_messages()
+        self._sync_active_account_shared_ui()
+        if self.audio_mixer is not None:
+            self.audio_mixer.set_active_account(acc.account_id)
+        self._update_voice_ui()
         self._rebuild_account_switchers()
         self._refresh_icons()
         self._update_tray_badge()
@@ -3862,6 +4126,8 @@ class ChatWatcherWindow(QMainWindow):
         self.active_account_id = account_id
         if self.pages.currentIndex() == 0:
             self._cur_acc.unread_count = 0
+        elif self.pages.currentIndex() == 7:
+            self._cur_acc.unread_shared_count = 0
         self._load_active_account_to_ui()
         if hasattr(self, "automation_tab"):
             self.automation_tab.set_active_account(account_id)
@@ -4145,6 +4411,11 @@ class ChatWatcherWindow(QMainWindow):
             "accent_theme": self.accent_name,
             "font_size": int(self.settings.get("font_size", 10)),
             "debug_protocol": self.debug_chk.isChecked(),
+            "receive_screen_share": bool(self.settings.get("receive_screen_share", True)),
+            "voice_enabled": bool(self.settings.get("voice_enabled", True)),
+            "voice_muted": bool(self.settings.get("voice_muted", False)),
+            "voice_volume": int(self.settings.get("voice_volume", 100)),
+            "voice_active_account_only": bool(self.settings.get("voice_active_account_only", True)),
         }
         if hasattr(self, "gemini_tab"):
             data.update(self.gemini_tab.collect_settings())
@@ -4226,6 +4497,27 @@ class ChatWatcherWindow(QMainWindow):
                     return snap
                 if clean_target == "exam_question":
                     return snap
+        if clean_target != "screen" and self.pages.currentIndex() == 7 and hasattr(self, "share_tab"):
+            raw_shared = self.share_tab.get_current_image_bytes()
+            if raw_shared:
+                img = QImage()
+                if img.loadFromData(raw_shared):
+                    if img.width() > 1600:
+                        img = img.scaledToWidth(1600, Qt.TransformationMode.SmoothTransformation)
+                    buf = QBuffer()
+                    buf.open(QIODevice.OpenModeFlag.WriteOnly)
+                    ok = img.save(buf, "JPEG", 84)
+                    jb = bytes(buf.data()) if ok else b""
+                    buf.close()
+                    if jb:
+                        return {
+                            "ok": True,
+                            "capture_source": "shared_class_image",
+                            "width": img.width(),
+                            "height": img.height(),
+                            "jpeg_bytes": jb,
+                            "jpeg_b64": base64.b64encode(jb).decode("ascii"),
+                        }
         return self._capture_screen_jpeg()
 
     def _build_in_app_exam_text_dispatch(self) -> Dict[str, Any]:
@@ -4327,6 +4619,7 @@ class ChatWatcherWindow(QMainWindow):
             4: "reports",
             5: "gemini",
             6: "settings",
+            7: "shared_images",
         }
         page_aliases = {
             "chat": 0, "live_chat": 0,
@@ -4336,6 +4629,7 @@ class ChatWatcherWindow(QMainWindow):
             "reports": 4, "report": 4,
             "gemini": 5, "assistant": 5,
             "settings": 6, "bot": 6, "logs": 6,
+            "shared": 7, "shared_images": 7, "images": 7, "slides": 7, "screen": 7, "share": 7,
         }
 
         if name == "get_app_overview":
@@ -5613,6 +5907,10 @@ class ChatWatcherWindow(QMainWindow):
 
         self._persist_settings()
         acc.found_pods.clear()
+        acc.found_share_pods.clear()
+        acc.share_status = {}
+        acc.voice_speakers.clear()
+        acc.voice_live_activity.clear()
         acc.online_users_count = 0
         if course_title:
             acc.room_title = course_title
@@ -5644,6 +5942,9 @@ class ChatWatcherWindow(QMainWindow):
             greeting_enabled=acc.greeting_enabled,
             greeting_text=acc.greeting_text.strip(),
             greeting_already_sent=greeting_already_sent,
+            receive_screen_share=bool(self.settings.get("receive_screen_share", True)),
+            receive_voice=bool(self.settings.get("voice_enabled", True)),
+            on_audio_pcm=(self.audio_mixer.push_pcm if self.audio_mixer is not None else None),
         )
         acc.thread = th
         acc.worker = wk
@@ -5739,8 +6040,10 @@ class ChatWatcherWindow(QMainWindow):
             self._disconnect_account(account_id, manual=False, reason="پایان زمان کلاس")
 
     def _on_auto_status_changed(self, _state: str, tooltip: str) -> None:
-        if len(self.nav_buttons) > 2:
-            self.nav_buttons[2].setToolTip(tooltip)
+        if 2 in self._nav_page_ids:
+            idx = self._nav_page_ids.index(2)
+            if idx < len(self.nav_buttons):
+                self.nav_buttons[idx].setToolTip(tooltip)
 
     def _on_auto_notify(self, title: str, body: str) -> None:
         if self.notify_chk.isChecked() and QSystemTrayIcon.isSystemTrayAvailable():
@@ -5759,6 +6062,10 @@ class ChatWatcherWindow(QMainWindow):
         acc.is_connected = False
         acc.is_connecting = False
         acc.current_state = "disconnected"
+        acc.voice_speakers.clear()
+        acc.voice_live_activity.clear()
+        if self.audio_mixer is not None:
+            self.audio_mixer.clear_account(account_id)
         if account_id == self.active_account_id:
             self._sync_active_account_chrome()
         else:
@@ -5877,6 +6184,32 @@ class ChatWatcherWindow(QMainWindow):
             if pname and pname not in acc.found_pods:
                 acc.found_pods.append(pname)
 
+        elif event_type == "share_pod_found":
+            pname = payload.get("pod_name") or payload.get("pod_id")
+            if pname and pname not in acc.found_share_pods:
+                acc.found_share_pods.append(pname)
+
+        elif event_type == "shared_state":
+            acc.share_status = dict(payload)
+            if is_active_view and hasattr(self, "share_tab") and not acc.shared_images:
+                self.share_tab.sync_account_state(acc.label, acc.shared_images, acc.active_shared_id, acc.share_status)
+
+        elif event_type == "shared_file":
+            fname = str(payload.get("name") or "").strip()
+            if fname:
+                self._append_log("info", f"{tag}📎 فایل اشتراکی در کلاس: {fname}")
+
+        elif event_type == "shared_image":
+            self._on_account_shared_image(acc, payload, is_active_view=is_active_view, tag=tag)
+
+        elif event_type == "shared_frame":
+            self._on_account_shared_frame(acc, payload, is_active_view=is_active_view)
+
+        elif event_type == "voice_speakers":
+            acc.voice_speakers = list(payload.get("speakers") or [])
+            if is_active_view:
+                self._update_voice_ui()
+
         elif event_type == "user_count":
             acc.online_users_count = int(payload.get("count", 0))
             if is_active_view:
@@ -5967,6 +6300,465 @@ class ChatWatcherWindow(QMainWindow):
                     self.chat_model.append_item(msg_copy)
                     if self.autoscroll_chk.isChecked() and at_bottom:
                         self.chat_list.scrollToBottom()
+
+    # ------------------------------------------------------------------ Shared Images / Screen Share (Per-Account)
+    def _update_share_nav_badge(self) -> None:
+        badge = getattr(self, "_nav_share_badge", None)
+        if badge is None:
+            return
+        cnt = int(self._cur_acc.unread_shared_count or 0)
+        if cnt <= 0:
+            badge.setVisible(False)
+            return
+        t = self._t()
+        badge.setText("9+" if cnt > 9 else str(cnt))
+        badge.setStyleSheet(
+            f"background-color: {t['accent']}; color: {t['nav_active_fg']}; border-radius: 8px; "
+            f"padding: 0 5px; font-size: 10px; font-weight: 700; border: none;"
+        )
+        badge.setVisible(True)
+
+    def _sync_active_account_shared_ui(self) -> None:
+        acc = self._cur_acc
+        if hasattr(self, "share_tab"):
+            self.share_tab.sync_account_state(acc.label, acc.shared_images, acc.active_shared_id, acc.share_status)
+        if hasattr(self, "chat_share_bar"):
+            latest = acc.shared_images[-1] if acc.shared_images else None
+            self.chat_share_bar.set_item(latest, force_show=False)
+        self._update_share_nav_badge()
+
+    def _on_account_shared_image(
+        self,
+        acc: AccountRuntime,
+        payload: Dict[str, Any],
+        *,
+        is_active_view: bool,
+        tag: str,
+    ) -> None:
+        item = dict(payload)
+        item["account_id"] = acc.account_id
+        iid = str(item.get("id") or f"img_{uuid.uuid4().hex[:8]}")
+        item["id"] = iid
+
+        # Replace existing item with identical id (e.g., refreshed whiteboard page / PDF re-render)
+        replaced = False
+        for i, old in enumerate(acc.shared_images):
+            if str(old.get("id") or "") == iid:
+                acc.shared_images[i] = item
+                replaced = True
+                break
+        if not replaced:
+            acc.shared_images.append(item)
+            if len(acc.shared_images) > 50:
+                del acc.shared_images[:-50]
+        acc.active_shared_id = iid
+
+        viewing_shared = (
+            is_active_view
+            and self.isActiveWindow()
+            and not self.isMinimized()
+            and self.isVisible()
+            and self.pages.currentIndex() == 7
+        )
+        if not viewing_shared and not replaced:
+            acc.unread_shared_count += 1
+
+        if (
+            not replaced
+            and self.notify_chk.isChecked()
+            and QSystemTrayIcon.isSystemTrayAvailable()
+            and (not self.isActiveWindow() or not self.isVisible() or self.isMinimized())
+        ):
+            self.tray.showMessage(
+                f"{tag}تصویر جدید در کلاس",
+                str(item.get("title") or "تصویر اشتراک‌گذاری‌شده از استاد")[:160],
+                QSystemTrayIcon.MessageIcon.Information,
+                4000,
+            )
+
+        if is_active_view:
+            if hasattr(self, "share_tab"):
+                self.share_tab.sync_account_state(acc.label, acc.shared_images, acc.active_shared_id, acc.share_status)
+            if hasattr(self, "chat_share_bar"):
+                self.chat_share_bar.set_item(item, force_show=not replaced)
+            self._update_share_nav_badge()
+
+    def _on_account_shared_frame(
+        self,
+        acc: AccountRuntime,
+        payload: Dict[str, Any],
+        *,
+        is_active_view: bool,
+    ) -> None:
+        iid = str(payload.get("id") or "")
+        if not iid:
+            return
+        target: Optional[Dict[str, Any]] = None
+        for existing in acc.shared_images:
+            if str(existing.get("id") or "") == iid:
+                target = existing
+                break
+        if target is None:
+            self._on_account_shared_image(acc, payload, is_active_view=is_active_view, tag="")
+            return
+        target["image_bytes"] = payload.get("image_bytes")
+        target["width"] = payload.get("width", target.get("width", 0))
+        target["height"] = payload.get("height", target.get("height", 0))
+        target["when_str"] = payload.get("when_str", target.get("when_str", ""))
+        target["mime"] = payload.get("mime", target.get("mime", "image/jpeg"))
+        target["is_live"] = True
+        target.pop("_pixmap", None)
+
+        if is_active_view:
+            if hasattr(self, "share_tab"):
+                self.share_tab.update_live_frame(target)
+            if hasattr(self, "chat_share_bar") and self.chat_share_bar.isVisible():
+                self.chat_share_bar.set_item(target, force_show=False)
+
+    def _on_share_pdf_page_requested(self, ct_id: str, page_1based: int) -> None:
+        acc = self._cur_acc
+        if acc.worker is not None:
+            acc.worker.request_pdf_page(ct_id, page_1based)
+
+    def _on_share_screen_toggled(self, enabled: bool) -> None:
+        self.settings["receive_screen_share"] = bool(enabled)
+        for acc in self._accounts.values():
+            if acc.worker is not None:
+                acc.worker.set_receive_screen_share(bool(enabled))
+        self._persist_settings()
+        self._append_log("info", "دریافت اشتراک صفحه زنده استاد فعال شد." if enabled else "دریافت اشتراک صفحه زنده استاد غیرفعال شد.")
+
+    def _on_share_snapshot_requested(self) -> None:
+        if not hasattr(self, "share_tab"):
+            return
+        raw = self.share_tab.get_current_image_bytes()
+        if not raw:
+            return
+        acc = self._cur_acc
+        ts = datetime.now().strftime("%H:%M:%S")
+        snap_item: Dict[str, Any] = {
+            "id": f"snap_{uuid.uuid4().hex[:8]}",
+            "pod_id": "snapshot",
+            "pod_name": "اسنپ‌شات صفحه زنده",
+            "ct_id": "",
+            "kind": "screen_snapshot",
+            "title": f"اسنپ‌شات صفحه ({ts})",
+            "mime": "image/jpeg",
+            "image_bytes": bytes(raw),
+            "width": 0,
+            "height": 0,
+            "when_str": ts,
+            "is_live": False,
+        }
+        acc.shared_images.append(snap_item)
+        if len(acc.shared_images) > 50:
+            del acc.shared_images[:-50]
+        acc.active_shared_id = snap_item["id"]
+        self.share_tab.sync_account_state(acc.label, acc.shared_images, acc.active_shared_id, acc.share_status)
+        self._append_log("info", f"📸 اسنپ‌شات از صفحه زنده استاد در گالری ذخیره شد ({ts}).")
+
+    def _clear_shared_images(self) -> None:
+        acc = self._cur_acc
+        acc.shared_images.clear()
+        acc.active_shared_id = ""
+        acc.unread_shared_count = 0
+        self._sync_active_account_shared_ui()
+
+    def _ask_gemini_on_shared_image(self, image_bytes: bytes, title: str) -> None:
+        if not image_bytes or not hasattr(self, "gemini_tab"):
+            return
+        # Convert to clean JPEG (<= 1600px) for fast Gemini Live transfer
+        img = QImage()
+        send_bytes = image_bytes
+        if img.loadFromData(image_bytes):
+            if img.width() > 1600:
+                img = img.scaledToWidth(1600, Qt.TransformationMode.SmoothTransformation)
+            buf = QBuffer()
+            buf.open(QIODevice.OpenModeFlag.WriteOnly)
+            if img.save(buf, "JPEG", 84):
+                send_bytes = bytes(buf.data())
+            buf.close()
+        if self.pages.currentIndex() != 5:
+            self._set_gemini_drawer_open(True, focus_input=False)
+        prompt = (
+            f"این تصویر ({title or 'محتوای کلاس'}) توسط استاد در صفحه وادانا / ادوبی کانکت به اشتراک گذاشته شده است. "
+            "لطفاً محتوای آن را با دقت بررسی کن و نکات کلیدی، فرمول‌ها یا پاسخ تمرین‌های داخل آن را واضح و خلاصه به فارسی توضیح بده."
+        )
+        self.gemini_tab.trigger_image_prompt(
+            send_bytes,
+            prompt,
+            user_label=f"🖼 ارسال تصویر کلاس به جمنای: {title or 'تصویر استاد'}",
+        )
+
+    # ------------------------------------------------------------------ Live Class Voice Controls
+    def _toggle_voice_mute(self) -> None:
+        if not bool(self.settings.get("voice_enabled", True)):
+            self._set_voice_enabled(True)
+            self._set_voice_muted(False)
+            return
+        cur_muted = bool(self.settings.get("voice_muted", False))
+        self._set_voice_muted(not cur_muted)
+
+    def _set_voice_muted(self, muted: bool) -> None:
+        flag = bool(muted)
+        self.settings["voice_muted"] = flag
+        if self.audio_mixer is not None:
+            self.audio_mixer.set_muted(flag)
+        self._update_voice_ui()
+        self._persist_settings()
+
+    def _set_voice_enabled(self, enabled: bool) -> None:
+        flag = bool(enabled)
+        self.settings["voice_enabled"] = flag
+        for acc in self._accounts.values():
+            if acc.worker is not None:
+                acc.worker.set_receive_voice(flag)
+            if not flag:
+                acc.voice_speakers.clear()
+                acc.voice_live_activity.clear()
+        if not flag and self.audio_mixer is not None:
+            for aid in list(self._accounts.keys()):
+                self.audio_mixer.clear_account(aid)
+        self._update_voice_ui()
+        self._persist_settings()
+        self._append_log("info", "دریافت صدای زنده کلاس فعال شد." if flag else "دریافت صدای زنده کلاس غیرفعال شد.")
+
+    def _on_voice_volume_changed(self, value: int) -> None:
+        vol_pct = max(0, min(150, int(value)))
+        self.settings["voice_volume"] = vol_pct
+        if self.audio_mixer is not None:
+            self.audio_mixer.set_volume(vol_pct / 100.0)
+        if hasattr(self, "_voice_bar_vol") and self._voice_bar_vol.value() != vol_pct:
+            self._voice_bar_vol.blockSignals(True)
+            self._voice_bar_vol.setValue(vol_pct)
+            self._voice_bar_vol.blockSignals(False)
+        if vol_pct == 0 and not bool(self.settings.get("voice_muted", False)):
+            self._set_voice_muted(True)
+        elif vol_pct > 0 and bool(self.settings.get("voice_muted", False)):
+            self._set_voice_muted(False)
+        else:
+            self._update_voice_ui()
+
+    def _set_voice_active_account_only(self, active_only: bool) -> None:
+        flag = bool(active_only)
+        self.settings["voice_active_account_only"] = flag
+        if self.audio_mixer is not None:
+            self.audio_mixer.set_active_account_only(flag)
+        self._persist_settings()
+
+    def _on_mixer_speakers_changed(self, account_id: str, live_list: List[Dict[str, Any]]) -> None:
+        acc = self._accounts.get(account_id)
+        if acc is None:
+            return
+        acc.voice_live_activity = list(live_list or [])
+        if account_id == self.active_account_id:
+            self._update_voice_ui()
+
+    def _merged_active_speakers(self, acc: AccountRuntime) -> List[Dict[str, Any]]:
+        """Merge VoIP SharedObject roster with real-time PCM RMS speaking levels."""
+        live_map: Dict[str, Dict[str, Any]] = {
+            str(x.get("key") or ""): x for x in (acc.voice_live_activity or [])
+        }
+        merged: Dict[str, Dict[str, Any]] = {}
+        for sp in (acc.voice_speakers or []):
+            k = str(sp.get("key") or "")
+            if not k:
+                continue
+            live = live_map.get(k)
+            is_muted = bool(sp.get("is_muted", False))
+            rms = float(live.get("rms", 0.0)) if live else 0.0
+            speaking = (bool(live.get("speaking", False)) if live else False) or (bool(sp.get("is_speaking", False)) and not is_muted)
+            merged[k] = {
+                "key": k,
+                "name": str(sp.get("name") or (live.get("name") if live else "") or "سخنران"),
+                "is_muted": is_muted,
+                "speaking": speaking,
+                "rms": rms,
+            }
+        for k, live in live_map.items():
+            if k not in merged:
+                merged[k] = {
+                    "key": k,
+                    "name": str(live.get("name") or "سخنران"),
+                    "is_muted": False,
+                    "speaking": bool(live.get("speaking", False)),
+                    "rms": float(live.get("rms", 0.0)),
+                }
+        out = list(merged.values())
+        out.sort(key=lambda x: (not x["speaking"], x["is_muted"], -x["rms"], x["name"]))
+        return out
+
+    def _update_voice_ui(self) -> None:
+        if not hasattr(self, "header_voice_btn"):
+            return
+        t = self._t()
+        acc = self._cur_acc
+        enabled = bool(self.settings.get("voice_enabled", True))
+        muted = bool(self.settings.get("voice_muted", False)) or not enabled
+        speakers = self._merged_active_speakers(acc) if enabled else []
+        talking = [s for s in speakers if s.get("speaking")]
+
+        if not enabled:
+            state_prop = "error"
+            label = " صدا خاموش"
+            ico_name = "volume_off"
+            ico_col = t["text_muted"]
+        elif muted:
+            state_prop = ""
+            label = f" بی‌صدا ({len(talking)})" if talking else " بی‌صدا"
+            ico_name = "volume_off"
+            ico_col = t["danger_soft"]
+        elif talking:
+            state_prop = "connected"
+            if len(talking) == 1:
+                sname = str(talking[0].get("name") or "سخنران").strip()
+                if len(sname) > 16:
+                    sname = sname[:15] + "…"
+                label = f" {sname}"
+            else:
+                label = f" {len(talking)} سخنران فعال"
+            ico_name = "volume_on"
+            ico_col = t["accent_soft"]
+        else:
+            state_prop = ""
+            label = " صدای کلاس"
+            ico_name = "volume_on"
+            ico_col = t["text_sec"]
+
+        self.header_voice_btn.setText(label)
+        self.header_voice_btn.setProperty("live", state_prop)
+        self.header_voice_btn.setIcon(make_line_icon(ico_name, ico_col, 14))
+        if hasattr(self, "header_voice_menu_btn"):
+            self.header_voice_menu_btn.setIcon(make_line_icon("chevron_down", t["text_sec"], 13))
+        self.header_voice_btn.style().unpolish(self.header_voice_btn)
+        self.header_voice_btn.style().polish(self.header_voice_btn)
+
+        if hasattr(self, "voice_speakers_bar"):
+            show_bar = enabled and len(speakers) > 0
+            self.voice_speakers_bar.setVisible(show_bar)
+            if show_bar:
+                self._voice_bar_ico.setPixmap(
+                    make_line_icon("mic", t["accent_soft"] if talking else t["text_muted"], 15).pixmap(15, 15)
+                )
+                self._voice_bar_mute_btn.setIcon(
+                    make_line_icon("volume_off" if muted else "volume_on", t["danger_soft"] if muted else t["accent_soft"], 14)
+                )
+                self._clear_layout_items(self._voice_chips_lay)
+                for sp in speakers[:5]:
+                    sp_talking = bool(sp.get("speaking"))
+                    sp_muted = bool(sp.get("is_muted"))
+                    sname = str(sp.get("name") or "سخنران").strip()
+                    if len(sname) > 20:
+                        sname = sname[:19] + "…"
+                    suffix = " • در حال صحبت" if sp_talking else (" (میوت)" if sp_muted else "")
+                    chip = QLabel(f"● {sname}{suffix}", self._voice_chips_wrap)
+                    chip.setFixedHeight(23)
+                    if sp_talking:
+                        chip.setStyleSheet(
+                            f"background-color: {t['accent_bg']}; border: 1px solid {t['accent_border']}; "
+                            f"border-radius: 10px; padding: 0 9px; font-size: 11px; font-weight: 700; color: {t['accent_soft']};"
+                        )
+                    else:
+                        chip.setStyleSheet(
+                            f"background-color: {t['input_bg']}; border: 1px solid {t['input_border']}; "
+                            f"border-radius: 10px; padding: 0 9px; font-size: 11px; color: {t['text_sec']};"
+                        )
+                    self._voice_chips_lay.addWidget(chip)
+                    chip.show()
+                if len(speakers) > 5:
+                    more = QLabel(f"+{len(speakers) - 5}", self._voice_chips_wrap)
+                    more.setObjectName("MiniMeta")
+                    self._voice_chips_lay.addWidget(more)
+                    more.show()
+                self._voice_chips_lay.addStretch(1)
+
+    def _show_voice_popover(self) -> None:
+        t = self._t()
+        menu = QMenu(self)
+        menu.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
+        menu.setStyleSheet(
+            f"QMenu {{ background-color: {t['popup_bg']}; border: 1px solid {t['btn_border']}; "
+            f"border-radius: 12px; padding: 10px; color: {t['text']}; }}"
+        )
+
+        box = QWidget(menu)
+        box.setMinimumWidth(256)
+        bl = QVBoxLayout(box)
+        bl.setContentsMargins(4, 2, 4, 2)
+        bl.setSpacing(8)
+
+        hdr = QLabel("صدای زنده جلسه (VoIP)")
+        hdr.setStyleSheet(f"font-weight: 700; font-size: 12.5px; color: {t['text']};")
+        bl.addWidget(hdr)
+
+        # Master receive voice checkbox
+        chk_en = QCheckBox("دریافت خودکار صدای جلسه")
+        chk_en.setChecked(bool(self.settings.get("voice_enabled", True)))
+        chk_en.toggled.connect(self._set_voice_enabled)
+        bl.addWidget(chk_en)
+
+        # Mute toggle checkbox
+        chk_mute = QCheckBox("بی‌صدا کردن موقت (Mute)")
+        chk_mute.setChecked(bool(self.settings.get("voice_muted", False)))
+        chk_mute.toggled.connect(self._set_voice_muted)
+        bl.addWidget(chk_mute)
+
+        # Volume slider (0% .. 150%)
+        vol_row = QHBoxLayout()
+        vol_row.setSpacing(8)
+        vol_lbl = QLabel("ولوم:")
+        vol_lbl.setStyleSheet(f"font-size: 11.5px; color: {t['text_sec']};")
+        cur_vol = max(0, min(150, int(self.settings.get("voice_volume", 100))))
+        vol_val = QLabel(f"{cur_vol}٪")
+        vol_val.setFixedWidth(36)
+        vol_val.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        vol_val.setStyleSheet(f"font-size: 11px; font-weight: 700; color: {t['accent_soft']};")
+        sl = QSlider(Qt.Orientation.Horizontal)
+        sl.setObjectName("VoiceSlider")
+        sl.setLayoutDirection(Qt.LayoutDirection.LeftToRight)
+        sl.setRange(0, 150)
+        sl.setValue(cur_vol)
+        sl.valueChanged.connect(lambda v: (vol_val.setText(f"{v}٪"), self._on_voice_volume_changed(v)))
+        vol_row.addWidget(vol_lbl)
+        vol_row.addWidget(sl, 1)
+        vol_row.addWidget(vol_val)
+        bl.addLayout(vol_row)
+
+        # Multi-account voice focus option
+        chk_only = QCheckBox("فقط صدای اکانت فعال پخش شود")
+        chk_only.setChecked(bool(self.settings.get("voice_active_account_only", True)))
+        chk_only.setToolTip("در حالت چنداکانتی همزمان، فقط صدای کلاسی که هم‌اکنون انتخاب کرده‌اید پخش می‌شود.")
+        chk_only.toggled.connect(self._set_voice_active_account_only)
+        bl.addWidget(chk_only)
+
+        # Active speakers list inside popover
+        speakers = self._merged_active_speakers(self._cur_acc)
+        sep = QFrame()
+        sep.setFrameShape(QFrame.Shape.HLine)
+        sep.setStyleSheet(f"color: {t['btn_border']};")
+        bl.addWidget(sep)
+
+        sp_hdr = QLabel(f"سخنران‌های فعلی ({len(speakers)}):")
+        sp_hdr.setStyleSheet(f"font-size: 11px; font-weight: 600; color: {t['text_sec']};")
+        bl.addWidget(sp_hdr)
+
+        if speakers:
+            for sp in speakers[:8]:
+                st_txt = "🎙 در حال صحبت" if sp["speaking"] else ("🔇 میوت" if sp["is_muted"] else "🎤 میکروفون باز")
+                row_lbl = QLabel(f"• {sp['name']}  —  {st_txt}")
+                row_lbl.setStyleSheet(
+                    f"font-size: 11.5px; color: {t['accent_soft'] if sp['speaking'] else t['text_sec']};"
+                )
+                bl.addWidget(row_lbl)
+        else:
+            empty_sp = QLabel("در حال حاضر کسی میکروفون فعال ندارد.")
+            empty_sp.setStyleSheet(f"font-size: 11px; color: {t['text_muted']};")
+            bl.addWidget(empty_sp)
+
+        wa = QWidgetAction(menu)
+        wa.setDefaultWidget(box)
+        menu.addAction(wa)
+        menu.exec(self.header_voice_btn.mapToGlobal(QPoint(0, self.header_voice_btn.height() + 4)))
 
     def _update_status_visuals(self, state: str) -> None:
         t = self._t()
@@ -6098,6 +6890,10 @@ class ChatWatcherWindow(QMainWindow):
             self.reports_tab.flush_on_close(reason="خروج از برنامه")
         if hasattr(self, "gemini_tab"):
             self.gemini_tab.shutdown()
+        if hasattr(self, "share_tab"):
+            self.share_tab.shutdown()
+        if self.audio_mixer is not None:
+            self.audio_mixer.shutdown()
         if hasattr(self, "quizzes_tab"):
             self.quizzes_tab.shutdown()
         if hasattr(self, "automation_tab"):
@@ -6125,6 +6921,10 @@ class ChatWatcherWindow(QMainWindow):
             self.reports_tab.flush_on_close(reason="خروج از برنامه")
         if hasattr(self, "gemini_tab"):
             self.gemini_tab.shutdown()
+        if hasattr(self, "share_tab"):
+            self.share_tab.shutdown()
+        if self.audio_mixer is not None:
+            self.audio_mixer.shutdown()
         if hasattr(self, "quizzes_tab"):
             self.quizzes_tab.shutdown()
         if hasattr(self, "automation_tab"):
