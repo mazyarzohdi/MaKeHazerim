@@ -77,12 +77,24 @@ final List<Map<String, dynamic>> geminiAppToolDeclarations = <Map<String, dynami
   },
   {
     'name': 'navigate_app',
-    'description': 'Switches to any tab: chat, connection, automation, quizzes, gemini, reports, or settings.',
+    'description': 'Switches to any tab: chat, share, connection, automation, quizzes, gemini, reports, or settings.',
     'behavior': 'NON_BLOCKING',
     'parameters': {
       'type': 'OBJECT',
       'properties': {
         'page': {'type': 'STRING'},
+      },
+    },
+  },
+  {
+    'name': 'get_shared_class_media',
+    'description': 'Inspects the currently shared professor slide, PDF page, whiteboard, or screen share from the live Adobe Connect class (and optionally attaches the image for visual analysis).',
+    'behavior': 'NON_BLOCKING',
+    'parameters': {
+      'type': 'OBJECT',
+      'properties': {
+        'account': {'type': 'STRING'},
+        'include_image': {'type': 'BOOLEAN'},
       },
     },
   },

@@ -16,11 +16,27 @@ from __future__ import annotations
 
 import html
 import io
+import math
+import os
 import re
 import struct
+import sys
 import threading
 import time
 from typing import Any, Dict, List, Optional, Tuple
+
+# In PyInstaller frozen builds, explicitly register _MEIPASS/pypdfium2_raw so pdfium.dll loads reliably.
+if getattr(sys, "frozen", False):
+    _meipass = getattr(sys, "_MEIPASS", "")
+    if _meipass:
+        for _dll_dir in (os.path.join(_meipass, "pypdfium2_raw"), _meipass):
+            if os.path.isdir(_dll_dir):
+                try:
+                    os.add_dll_directory(_dll_dir)
+                except Exception:
+                    pass
+                if _dll_dir not in os.environ.get("PATH", ""):
+                    os.environ["PATH"] = _dll_dir + os.pathsep + os.environ.get("PATH", "")
 
 try:
     from PIL import Image, ImageDraw, ImageFont
@@ -28,16 +44,18 @@ try:
 except ImportError:
     HAS_PIL = False
 
+PDFIUM_IMPORT_ERROR = ""
 try:
     import pypdfium2 as pdfium  # type: ignore
     HAS_PYPDFIUM2 = True
-except ImportError:
+except Exception as _pdf_exc:
     HAS_PYPDFIUM2 = False
+    PDFIUM_IMPORT_ERROR = str(_pdf_exc)
 
 try:
     import av  # type: ignore
     HAS_PYAV = True
-except ImportError:
+except Exception:
     HAS_PYAV = False
 
 
@@ -182,18 +200,26 @@ class PdfSlideRenderer:
         self._lock = threading.Lock()
         self._doc: Any = None
         self._page_count: int = 0
+        self.last_error: str = ""
         self._cache: Dict[Tuple[int, int], Tuple[bytes, int, int]] = {}
         self._init_doc()
 
     def _init_doc(self) -> None:
-        if not HAS_PYPDFIUM2 or not self._pdf_bytes:
+        if not HAS_PYPDFIUM2:
+            self.last_error = PDFIUM_IMPORT_ERROR or "pypdfium2 unavailable"
+            return
+        if not self._pdf_bytes:
+            self.last_error = "empty PDF data"
             return
         try:
             self._doc = pdfium.PdfDocument(self._pdf_bytes)
             self._page_count = len(self._doc)
-        except Exception:
+            if self._page_count <= 0:
+                self.last_error = "PDF has 0 pages"
+        except Exception as exc:
             self._doc = None
             self._page_count = 0
+            self.last_error = str(exc)
 
     @property
     def available(self) -> bool:
@@ -336,18 +362,43 @@ class WhiteboardCanvasRenderer:
                 canvas = Image.new("RGBA", (self.out_w, self.out_h), (255, 255, 255, 255))
 
             w, h = canvas.size
-            sx = float(w) / self.base_w
-            sy = float(h) / self.base_h
+            # Default Adobe Connect whiteboard vector space is 800x600, but expand dynamically
+            # if shapes report coordinates outside 800x600 (e.g., overlay over wide slides/PDFs).
+            base_w = self.base_w
+            base_h = self.base_h
+            for sh in shapes_copy:
+                try:
+                    rx = float(sh.get("x", 0) or 0) + max(0.0, float(sh.get("w", sh.get("width", 0)) or 0))
+                    ry = float(sh.get("y", 0) or 0) + max(0.0, float(sh.get("h", sh.get("height", 0)) or 0))
+                    if rx > base_w:
+                        base_w = rx
+                    if ry > base_h:
+                        base_h = ry
+                except (TypeError, ValueError):
+                    pass
+
+            sx = float(w) / max(1.0, base_w)
+            sy = float(h) / max(1.0, base_h)
             overlay = Image.new("RGBA", (w, h), (0, 0, 0, 0))
             draw = ImageDraw.Draw(overlay, "RGBA")
+
+            def _draw_arrowhead(tip_x: float, tip_y: float, from_x: float, from_y: float, color_rgba: Tuple[int, int, int, int], width_px: int) -> None:
+                ang = math.atan2(tip_y - from_y, tip_x - from_x)
+                head_len = max(10.0, width_px * 3.4)
+                spread = math.pi / 6.5
+                p1 = (tip_x - head_len * math.cos(ang - spread), tip_y - head_len * math.sin(ang - spread))
+                p2 = (tip_x - head_len * math.cos(ang + spread), tip_y - head_len * math.sin(ang + spread))
+                draw.polygon([(tip_x, tip_y), p1, p2], fill=color_rgba)
 
             shapes_copy.sort(key=lambda d: float(d.get("depth", 0) or 0))
             for sh in shapes_copy:
                 stype = str(sh.get("type") or "").strip().lower()
                 x = float(sh.get("x", 0) or 0) * sx
                 y = float(sh.get("y", 0) or 0) * sy
-                sw = float(sh.get("w", sh.get("width", 0)) or 0) * sx
-                sh_h = float(sh.get("h", sh.get("height", 0)) or 0) * sy
+                raw_w = float(sh.get("w", sh.get("width", 0)) or 0)
+                raw_h = float(sh.get("h", sh.get("height", 0)) or 0)
+                sw = raw_w * sx
+                sh_h = raw_h * sy
                 alpha_raw = sh.get("alpha", 1.0)
                 try:
                     alpha_f = float(alpha_raw)
@@ -355,6 +406,11 @@ class WhiteboardCanvasRenderer:
                         alpha_f = min(1.0, alpha_f / 100.0)
                 except (TypeError, ValueError):
                     alpha_f = 1.0
+                # Adobe Connect HTML5 renders PENCIL ("newpencil") / highlighter semi-transparently
+                if stype == "newpencil" and alpha_f > 0.5:
+                    alpha_f = 0.42
+                elif stype == "marker" and alpha_f >= 0.99:
+                    alpha_f = 0.45
                 alpha = max(15, min(255, int(round(alpha_f * 255))))
                 stroke_rgb = _parse_ac_color(sh.get("strokeCol"), (220, 38, 38))
                 fill_col_raw = sh.get("fillCol")
@@ -367,24 +423,47 @@ class WhiteboardCanvasRenderer:
 
                 pts = sh.get("pts")
                 if isinstance(pts, (list, tuple)) and len(pts) >= 2:
-                    coords: List[Tuple[float, float]] = []
-                    # pts can be flat [x0, y0, x1, y1, ...] or list of {x, y} dicts
+                    raw_pairs: List[Tuple[float, float]] = []
+                    # pts can be list of {x, y} dicts (standard Adobe Connect WB8) or flat [x0, y0, ...]
                     if isinstance(pts[0], dict):
                         for pt in pts:
-                            if isinstance(pt, dict):
-                                px = x + float(pt.get("x", 0) or 0) * sx
-                                py = y + float(pt.get("y", 0) or 0) * sy
-                                coords.append((px, py))
+                            if isinstance(pt, dict) and "x" in pt and "y" in pt:
+                                try:
+                                    raw_pairs.append((float(pt["x"]), float(pt["y"])))
+                                except (TypeError, ValueError):
+                                    pass
                     else:
                         for i in range(0, len(pts) - 1, 2):
                             try:
-                                px = x + float(pts[i]) * sx
-                                py = y + float(pts[i + 1]) * sy
-                                coords.append((px, py))
+                                raw_pairs.append((float(pts[i]), float(pts[i + 1])))
                             except (TypeError, ValueError):
                                 pass
-                    if len(coords) >= 2:
-                        draw.line(coords, fill=stroke_rgb + (alpha,), width=lw, joint="curve")
+
+                    if raw_pairs:
+                        # In official Adobe Connect WB8 HTML5 client, pts are normalized [0..1]
+                        # fractions of shape (width, height): x + pt.x * sw, y + pt.y * sh_h!
+                        max_abs = max(max(abs(px), abs(py)) for px, py in raw_pairs)
+                        is_normalized = (max_abs <= 1.05) and (abs(raw_w) > 2.0 or abs(raw_h) > 2.0)
+                        coords: List[Tuple[float, float]] = []
+                        if is_normalized:
+                            for px, py in raw_pairs:
+                                coords.append((x + px * sw, y + py * sh_h))
+                        else:
+                            for px, py in raw_pairs:
+                                coords.append((x + px * sx, y + py * sy))
+
+                        rgba = stroke_rgb + (alpha,)
+                        if len(coords) >= 2:
+                            draw.line(coords, fill=rgba, width=lw, joint="curve")
+                            # Round end caps for crisp pen strokes
+                            if lw >= 3:
+                                r_cap = lw / 2.0
+                                for ex, ey in (coords[0], coords[-1]):
+                                    draw.ellipse([ex - r_cap, ey - r_cap, ex + r_cap, ey + r_cap], fill=rgba)
+                        elif len(coords) == 1:
+                            r_cap = max(2.0, lw / 2.0)
+                            cx0, cy0 = coords[0]
+                            draw.ellipse([cx0 - r_cap, cy0 - r_cap, cx0 + r_cap, cy0 + r_cap], fill=rgba)
                 elif "ellipse" in stype or "circle" in stype:
                     box = [min(x, x + sw), min(y, y + sh_h), max(x, x + sw), max(y, y + sh_h)]
                     draw.ellipse(
@@ -411,7 +490,24 @@ class WhiteboardCanvasRenderer:
                             width=lw,
                         )
                 elif "line" in stype or "arrow" in stype:
-                    draw.line([(x, y), (x + sw, y + sh_h)], fill=stroke_rgb + (alpha,), width=lw)
+                    if sh.get("basePercentX") is not None and sh.get("headPercentX") is not None:
+                        try:
+                            bx = x + float(sh.get("basePercentX", 0)) * sw
+                            by = y + float(sh.get("basePercentY", 0)) * sh_h
+                            hx = x + float(sh.get("headPercentX", 1)) * sw
+                            hy = y + float(sh.get("headPercentY", 1)) * sh_h
+                        except (TypeError, ValueError):
+                            bx, by, hx, hy = x, y, x + sw, y + sh_h
+                    else:
+                        bx, by, hx, hy = x, y, x + sw, y + sh_h
+                    rgba = stroke_rgb + (alpha,)
+                    draw.line([(bx, by), (hx, hy)], fill=rgba, width=lw)
+                    arrows_mode = str(sh.get("arrows") or "").strip().lower()
+                    if "bi" in arrows_mode:
+                        _draw_arrowhead(hx, hy, bx, by, rgba, lw)
+                        _draw_arrowhead(bx, by, hx, hy, rgba, lw)
+                    elif "arrow" in arrows_mode and "no" not in arrows_mode:
+                        _draw_arrowhead(hx, hy, bx, by, rgba, lw)
 
                 txt = _strip_html_tags(str(sh.get("text") or sh.get("htmlText") or ""))
                 if txt:

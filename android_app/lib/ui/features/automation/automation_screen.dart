@@ -7,8 +7,10 @@ import '../../core/app_controller.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/widgets/glass_widgets.dart';
 
-/// Screen 3: Vadana Class Automation, Weekly Schedule & Simultaneous Multi-Account
-/// Redesigned to exact Nano Banana visual polish.
+/// Screen 4: Classes & Automation — Obsidian Calm & Solar Gold minimalist redesign.
+/// Features borderless header with conditional top-left Vadana login pill, full-width
+/// Apple-style segmented control, calm background automation hero card, compact
+/// horizontal active accounts strip, and gold-accented weekly course schedule timeline.
 class AutomationScreen extends StatefulWidget {
   const AutomationScreen({
     super.key,
@@ -26,7 +28,6 @@ class AutomationScreen extends StatefulWidget {
 }
 
 class _AutomationScreenState extends State<AutomationScreen> {
-  int _subTab = 0; // 0=برنامه و کلاس‌ها, 1=همه اکانت‌ها, 2=ورود وادانا, 3=لاگ
   bool _showTimingOptions = false;
   final TextEditingController _unitQueryCtrl = TextEditingController();
   final TextEditingController _termUrlCtrl = TextEditingController();
@@ -86,103 +87,90 @@ class _AutomationScreenState extends State<AutomationScreen> {
     _syncLoginFields();
     final c = widget.controller;
     final p = widget.palette;
+    final subTab = c.automationSubTab;
     final iranNow = c.iranClock.nowIran();
+    final jalali = gregorianToJalali(iranNow.year, iranNow.month, iranNow.day);
     final dayName = weekdayNamesFa[dartWeekdayToIran(iranNow.weekday)];
-    final hm = '${iranNow.hour.toString().padLeft(2, '0')}:${iranNow.minute.toString().padLeft(2, '0')}';
+    final monthName = jalaliMonthsFa[jalali.month - 1];
+    final dateSubtitle =
+        '$dayName ${toPersianDigits(jalali.day)} $monthName ${toPersianDigits(jalali.year)}';
 
     return Column(
       children: [
-        // 1. Sleek Floating Header Card (exact match to Nano Banana Screen 3)
+        // 1. Borderless Minimalist Header
         Padding(
-          padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
-          child: GlassCard(
-            palette: p,
-            radius: 20,
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-            child: Row(
-              children: [
-                BrandLogoBadge(palette: p, size: 38),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'اتوماسیون کلاس‌ها',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(color: p.textPrimary, fontSize: 15.5, fontWeight: FontWeight.w800),
-                      ),
-                      const SizedBox(height: 1),
-                      Text(
-                        '$dayName • ${toPersianDigits(hm)}${c.iranClock.synced ? ' (ساعت ایران)' : ''}',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(color: p.textMuted, fontSize: 11.5, fontWeight: FontWeight.w600),
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(width: 8),
-                FrostedIconButton(
-                  palette: p,
-                  icon: Icons.refresh_rounded,
-                  tooltip: 'بروزرسانی لیست دروس',
-                  size: 38,
-                  onTap: () async {
-                    final err = await c.refreshVadanaCourses(c.activeRuntime.config.id);
-                    if (err != null && context.mounted) {
-                      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(err)));
-                    }
-                  },
-                ),
-              ],
-            ),
-          ),
-        ),
-
-        // 2. Floating Pill Sub-Tabs directly on canvas (no extra heavy box!)
-        SizedBox(
-          height: 38,
-          child: ListView(
-            scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.symmetric(horizontal: 16),
+          padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
+          child: Row(
             children: [
-              _SubPill(
-                palette: p,
-                label: 'برنامه و کلاس‌ها',
-                selected: _subTab == 0,
-                onTap: () => setState(() => _subTab = 0),
+              BrandLogoBadge(palette: p, size: 32),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'کلاس‌ها و اتوماسیون',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: p.textPrimary,
+                        fontSize: 16.5,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                    const SizedBox(height: 1),
+                    Text(
+                      dateSubtitle,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(color: p.textMuted, fontSize: 11.5),
+                    ),
+                  ],
+                ),
               ),
-              const SizedBox(width: 8),
-              _SubPill(
+              const SizedBox(width: 6),
+              FrostedIconButton(
                 palette: p,
-                label: 'همه اکانت‌ها (${toPersianDigits(c.allRuntimes.length)})',
-                selected: _subTab == 1,
-                onTap: () => setState(() => _subTab = 1),
+                bare: true,
+                icon: Icons.refresh_rounded,
+                tooltip: 'بروزرسانی لیست دروس',
+                size: 36,
+                onTap: () async {
+                  final err = await c.refreshVadanaCourses(c.activeRuntime.config.id);
+                  if (err != null && context.mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(err)));
+                  }
+                },
               ),
-              const SizedBox(width: 8),
-              _SubPill(
+              FrostedIconButton(
                 palette: p,
-                label: 'ورود وادانا',
-                selected: _subTab == 2,
-                onTap: () => setState(() => _subTab = 2),
+                bare: true,
+                icon: Icons.analytics_outlined,
+                tooltip: 'گزارش حضور',
+                size: 36,
+                onTap: widget.onOpenReports,
               ),
-              const SizedBox(width: 8),
-              _SubPill(
-                palette: p,
-                label: 'لاگ',
-                selected: _subTab == 3,
-                onTap: () => setState(() => _subTab = 3),
-              ),
+              if (!c.hasAnyVadanaLogin && subTab != 2) ...[
+                const SizedBox(width: 4),
+                VadanaLoginButton(controller: c, palette: p),
+              ],
             ],
           ),
         ),
 
-        const SizedBox(height: 10),
+        // 2. Full-Width Apple-Style Segmented Control
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+          child: PillSegmentedBar(
+            palette: p,
+            labels: const ['برنامه', 'اکانت‌ها', 'وادانا', 'لاگ'],
+            selectedIndex: subTab,
+            onSelected: c.setAutomationSubTab,
+          ),
+        ),
 
         Expanded(
-          child: switch (_subTab) {
+          child: switch (subTab) {
             0 => _buildScheduleTab(c, p),
             1 => _buildAllAccountsTab(c, p),
             2 => _buildVadanaLoginTab(c, p),
@@ -200,129 +188,127 @@ class _AutomationScreenState extends State<AutomationScreen> {
     final nextOcc = rt.nextOccurrence;
 
     return ListView(
-      padding: const EdgeInsets.fromLTRB(16, 2, 16, 24),
+      padding: const EdgeInsets.fromLTRB(16, 2, 16, 28),
       children: [
-        // Glowing Hero Card: Active or Next Class
+        // Calm Hero Background Automation Card
         GlassCard(
           palette: p,
-          glow: cfg.automationEnabled || activeOcc != null,
           padding: const EdgeInsets.all(16),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Row(
                 children: [
+                  Container(
+                    width: 8,
+                    height: 8,
+                    decoration: BoxDecoration(
+                      color: cfg.automationEnabled ? p.success : p.textMuted,
+                      shape: BoxShape.circle,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
                   Expanded(
-                    child: Align(
-                      alignment: AlignmentDirectional.centerStart,
-                      child: StatusPill(
-                        label: cfg.automationEnabled
-                            ? 'اتوماسیون فعال — سرویس پس‌زمینه'
-                            : 'اتوماسیون خاموش',
-                        color: cfg.automationEnabled ? p.success : p.textMuted,
-                        bgColor: cfg.automationEnabled ? p.successBg : p.pillBg,
-                        showDot: true,
+                    child: Text(
+                      cfg.automationEnabled ? 'اتوماسیون پس‌زمینه فعال' : 'اتوماسیون پس‌زمینه خاموش',
+                      style: TextStyle(
+                        color: cfg.automationEnabled ? p.textPrimary : p.textSecondary,
+                        fontSize: 13,
+                        fontWeight: FontWeight.w700,
                       ),
                     ),
                   ),
-                  Switch(
+                  MinimalSwitch(
+                    palette: p,
                     value: cfg.automationEnabled,
                     onChanged: (v) => c.updateAccountAutomation(cfg.id, enabled: v),
                   ),
                 ],
               ),
-              const SizedBox(height: 10),
+              const SizedBox(height: 14),
+
               if (activeOcc != null) ...[
                 Text(
                   'در حال برگزاری: ${activeOcc.course.title}',
-                  style: TextStyle(color: p.textPrimary, fontSize: 18, fontWeight: FontWeight.w800),
+                  style: TextStyle(
+                    color: p.textPrimary,
+                    fontSize: 17,
+                    fontWeight: FontWeight.w800,
+                  ),
                 ),
-                const SizedBox(height: 6),
-                Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        '${activeOcc.slot.displayFa} • ورود ${toPersianDigits(cfg.preJoinMins.abs())} دقیقه ${cfg.preJoinMins >= 0 ? 'زودتر' : 'دیرتر'}',
-                        style: TextStyle(color: p.textSecondary, fontSize: 12),
-                      ),
-                    ),
-                    StatusPill(
-                      label: 'هم‌اکنون فعال',
-                      color: p.success,
-                      bgColor: p.successBg,
-                      compact: true,
-                    ),
-                  ],
+                const SizedBox(height: 5),
+                Text(
+                  '${activeOcc.slot.displayFa} • ورود ${toPersianDigits(cfg.preJoinMins.abs())} دقیقه ${cfg.preJoinMins >= 0 ? 'قبل' : 'بعد'}',
+                  style: TextStyle(color: p.textSecondary, fontSize: 12.5),
                 ),
               ] else if (nextOcc != null) ...[
                 Text(
                   'کلاس بعدی: ${nextOcc.course.title}',
-                  style: TextStyle(color: p.textPrimary, fontSize: 18, fontWeight: FontWeight.w800),
+                  style: TextStyle(
+                    color: p.textPrimary,
+                    fontSize: 17,
+                    fontWeight: FontWeight.w800,
+                  ),
                 ),
-                const SizedBox(height: 6),
-                Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        '${nextOcc.slot.displayFa} • ورود خودکار ${toPersianDigits(cfg.preJoinMins.abs())} دقیقه ${cfg.preJoinMins >= 0 ? 'زودتر' : 'دیرتر'}',
-                        style: TextStyle(color: p.textSecondary, fontSize: 12),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    StatusPill(
-                      label: _humanRemaining(nextOcc.secondsUntilStart),
-                      color: p.accentSoft,
-                      bgColor: p.accentBg,
-                      borderColor: p.accentBorder,
-                      compact: true,
-                    ),
-                  ],
+                const SizedBox(height: 5),
+                Text(
+                  '${nextOcc.slot.displayFa} • ورود ${toPersianDigits(cfg.preJoinMins.abs())} دقیقه ${cfg.preJoinMins >= 0 ? 'قبل' : 'بعد'} (${_humanRemaining(nextOcc.secondsUntilStart)})',
+                  style: TextStyle(color: p.textSecondary, fontSize: 12.5),
                 ),
               ] else ...[
                 Text(
                   cfg.cachedCourses.isEmpty
                       ? 'آماده اتصال به سامانه وادانا'
                       : 'کلاس زمان‌بندی‌شده‌ای برای امروز نیست',
-                  style: TextStyle(color: p.textPrimary, fontSize: 16.5, fontWeight: FontWeight.w800),
+                  style: TextStyle(
+                    color: p.textPrimary,
+                    fontSize: 16,
+                    fontWeight: FontWeight.w800,
+                  ),
                 ),
-                const SizedBox(height: 4),
+                const SizedBox(height: 5),
                 Text(
                   cfg.cachedCourses.isEmpty
                       ? 'برای دریافت برنامه هفتگی و ورود خودکار به کلاس‌ها، وارد حساب وادانا شوید.'
-                      : 'برنامه هفتگی دروس شما آماده پایش است.',
+                      : 'برنامه هفتگی دروس شما آماده پایش پس‌زمینه است.',
                   style: TextStyle(color: p.textSecondary, fontSize: 12.5),
                 ),
                 if (cfg.cachedCourses.isEmpty) ...[
-                  const SizedBox(height: 12),
+                  const SizedBox(height: 14),
                   PrimaryGlowButton(
                     palette: p,
                     height: 44,
                     label: 'ورود به سامانه وادانا',
                     icon: Icons.login_rounded,
-                    onPressed: () => setState(() => _subTab = 2),
+                    onPressed: () => c.setAutomationSubTab(2),
                   ),
                 ],
               ],
 
-              const SizedBox(height: 10),
+              const SizedBox(height: 12),
               InkWell(
-                borderRadius: BorderRadius.circular(10),
+                borderRadius: BorderRadius.circular(8),
                 onTap: () => setState(() => _showTimingOptions = !_showTimingOptions),
                 child: Padding(
                   padding: const EdgeInsets.symmetric(vertical: 4),
                   child: Row(
+                    mainAxisSize: MainAxisSize.min,
                     children: [
-                      Icon(Icons.tune_rounded, size: 15, color: p.accentSoft),
-                      const SizedBox(width: 6),
                       Text(
-                        'تنظیمات زمان ورود و خروج خودکار',
-                        style: TextStyle(color: p.accentSoft, fontSize: 12, fontWeight: FontWeight.w700),
+                        'تنظیمات ورود خودکار',
+                        style: TextStyle(
+                          color: p.textSecondary,
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w600,
+                        ),
                       ),
-                      const Spacer(),
+                      const SizedBox(width: 4),
                       Icon(
-                        _showTimingOptions ? Icons.keyboard_arrow_up_rounded : Icons.keyboard_arrow_down_rounded,
+                        _showTimingOptions
+                            ? Icons.keyboard_arrow_up_rounded
+                            : Icons.keyboard_arrow_down_rounded,
                         color: p.textMuted,
-                        size: 20,
+                        size: 18,
                       ),
                     ],
                   ),
@@ -330,53 +316,69 @@ class _AutomationScreenState extends State<AutomationScreen> {
               ),
 
               if (_showTimingOptions) ...[
-                const SizedBox(height: 8),
+                const SizedBox(height: 10),
                 Divider(height: 1, color: p.hairline),
-                const SizedBox(height: 8),
+                const SizedBox(height: 10),
                 Row(
                   children: [
                     Expanded(
                       child: Text(
                         'اختلاف زمان ورود (دقیقه): ${toPersianDigits(cfg.preJoinMins > 0 ? '+${cfg.preJoinMins}' : cfg.preJoinMins)}',
-                        style: TextStyle(color: p.textPrimary, fontSize: 12.5, fontWeight: FontWeight.w600),
+                        style: TextStyle(
+                          color: p.textPrimary,
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w600,
+                        ),
                       ),
                     ),
                     FrostedIconButton(
                       palette: p,
                       icon: Icons.remove_rounded,
                       tooltip: 'کاهش',
-                      size: 34,
-                      onTap: () => c.updateAccountAutomation(cfg.id, preJoinMins: cfg.preJoinMins - 1),
+                      size: 32,
+                      onTap: () =>
+                          c.updateAccountAutomation(cfg.id, preJoinMins: cfg.preJoinMins - 1),
                     ),
                     const SizedBox(width: 8),
                     FrostedIconButton(
                       palette: p,
                       icon: Icons.add_rounded,
                       tooltip: 'افزایش',
-                      size: 34,
+                      size: 32,
                       active: true,
-                      onTap: () => c.updateAccountAutomation(cfg.id, preJoinMins: cfg.preJoinMins + 1),
+                      onTap: () =>
+                          c.updateAccountAutomation(cfg.id, preJoinMins: cfg.preJoinMins + 1),
                     ),
                   ],
                 ),
-                const SizedBox(height: 4),
+                const SizedBox(height: 10),
                 Row(
                   children: [
                     Expanded(
-                      child: Text('خروج خودکار در پایان کلاس', style: TextStyle(color: p.textSecondary, fontSize: 12.5)),
+                      child: Text(
+                        'خروج خودکار در پایان کلاس',
+                        style: TextStyle(color: p.textSecondary, fontSize: 12.5),
+                      ),
                     ),
-                    Switch(
+                    MinimalSwitch(
+                      palette: p,
                       value: cfg.disconnectOnEnd,
-                      onChanged: (v) => c.updateAccountAutomation(cfg.id, disconnectOnEnd: v),
+                      onChanged: (v) =>
+                          c.updateAccountAutomation(cfg.id, disconnectOnEnd: v),
                     ),
                   ],
                 ),
+                const SizedBox(height: 10),
                 Row(
                   children: [
                     Expanded(
-                      child: Text('انتقال خودکار به صفحه چت هنگام ورود', style: TextStyle(color: p.textSecondary, fontSize: 12.5)),
+                      child: Text(
+                        'انتقال خودکار به صفحه چت هنگام ورود',
+                        style: TextStyle(color: p.textSecondary, fontSize: 12.5),
+                      ),
                     ),
-                    Switch(
+                    MinimalSwitch(
+                      palette: p,
                       value: cfg.switchToChat,
                       onChanged: (v) => c.updateAccountAutomation(cfg.id, switchToChat: v),
                     ),
@@ -387,131 +389,61 @@ class _AutomationScreenState extends State<AutomationScreen> {
           ),
         ),
 
-        const SizedBox(height: 18),
+        const SizedBox(height: 20),
 
-        // Simultaneous Multi-Account Live Status Strip (exact match to Screen 3!)
+        // Compact Active Accounts Section Header
         Row(
           children: [
-            Container(
-              width: 8,
-              height: 8,
-              decoration: BoxDecoration(color: p.accent, shape: BoxShape.circle),
-            ),
-            const SizedBox(width: 8),
             Expanded(
               child: Text(
-                'وضعیت همزمان اکانت‌ها',
-                style: TextStyle(color: p.textPrimary, fontSize: 15, fontWeight: FontWeight.w800),
+                'اکانت‌های فعال',
+                style: TextStyle(
+                  color: p.textPrimary,
+                  fontSize: 14.5,
+                  fontWeight: FontWeight.w800,
+                ),
               ),
             ),
-            TextButton.icon(
-              onPressed: () => showAddAccountDialog(context, c, p),
-              icon: Icon(Icons.add_rounded, size: 17, color: p.accent),
-              label: Text('اکانت جدید', style: TextStyle(color: p.accentSoft, fontSize: 12, fontWeight: FontWeight.w700)),
-            ),
-          ],
-        ),
-        const SizedBox(height: 6),
-
-        ...c.allRuntimes.map((accRt) {
-          final isSel = accRt.config.id == cfg.id;
-          return Padding(
-            padding: const EdgeInsets.only(bottom: 8),
-            child: GlassCard(
-              palette: p,
-              radius: 16,
-              padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 10),
-              borderColor: isSel ? p.accentBorder.withValues(alpha: 0.7) : null,
-              child: InkWell(
-                onTap: () => c.switchAccount(accRt.config.id),
+            GestureDetector(
+              onTap: () => showAddAccountDialog(context, c, p),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
                 child: Row(
+                  mainAxisSize: MainAxisSize.min,
                   children: [
-                    Container(
-                      width: 9,
-                      height: 9,
-                      decoration: BoxDecoration(
-                        color: accRt.isConnected
-                            ? p.success
-                            : (accRt.config.automationEnabled ? p.accent : p.textMuted),
-                        shape: BoxShape.circle,
+                    Icon(Icons.add_rounded, size: 16, color: p.accent),
+                    const SizedBox(width: 3),
+                    Text(
+                      'افزودن',
+                      style: TextStyle(
+                        color: p.accent,
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w700,
                       ),
                     ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            accRt.config.label,
-                            style: TextStyle(color: p.textPrimary, fontSize: 13.5, fontWeight: FontWeight.w800),
-                          ),
-                          const SizedBox(height: 3),
-                          StatusPill(
-                            label: accRt.isConnected
-                                ? 'در کلاس: ${accRt.roomTitle.isNotEmpty ? accRt.roomTitle : 'متصل'}'
-                                : (accRt.config.automationEnabled ? 'آماده ورود خودکار' : 'آماده اتصال'),
-                            color: accRt.isConnected
-                                ? p.success
-                                : (accRt.config.automationEnabled ? p.accentSoft : p.textMuted),
-                            bgColor: accRt.isConnected
-                                ? p.successBg
-                                : (accRt.config.automationEnabled ? p.accentBg : p.pillBg),
-                            compact: true,
-                          ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    if (accRt.isConnected)
-                      GlassPillButton(
-                        palette: p,
-                        label: 'قطع',
-                        height: 34,
-                        color: p.danger,
-                        bgColor: p.dangerBg,
-                        borderColor: p.dangerBorder,
-                        onPressed: () => c.disconnectAccount(accRt.config.id),
-                      )
-                    else
-                      PrimaryGlowButton(
-                        palette: p,
-                        label: 'انتخاب',
-                        fullWidth: false,
-                        height: 34,
-                        radius: 999,
-                        onPressed: () {
-                          c.switchAccount(accRt.config.id);
-                          if (accRt.config.cachedCourses.isEmpty) {
-                            setState(() => _subTab = 2);
-                          }
-                        },
-                      ),
                   ],
                 ),
               ),
             ),
-          );
-        }),
-
-        const SizedBox(height: 14),
-
-        // Weekly Course Schedule Section
-        Row(
-          children: [
-            Expanded(
-              child: Text(
-                'برنامه هفتگی دروس (${toPersianDigits(cfg.cachedCourses.length)})',
-                style: TextStyle(color: p.textPrimary, fontSize: 15, fontWeight: FontWeight.w800),
-              ),
-            ),
-            TextButton.icon(
-              onPressed: widget.onOpenReports,
-              icon: Icon(Icons.analytics_outlined, size: 16, color: p.textSecondary),
-              label: Text('گزارش حضور', style: TextStyle(color: p.textSecondary, fontSize: 12)),
-            ),
           ],
         ),
-        const SizedBox(height: 6),
+        const SizedBox(height: 10),
+
+        // Compact Horizontal / 2-Column Account Cards
+        _buildCompactAccountStrip(c, p),
+
+        const SizedBox(height: 20),
+
+        // Weekly Course Schedule Header
+        Text(
+          'برنامه هفتگی دروس (${toPersianDigits(cfg.cachedCourses.length)})',
+          style: TextStyle(
+            color: p.textPrimary,
+            fontSize: 14.5,
+            fontWeight: FontWeight.w800,
+          ),
+        ),
+        const SizedBox(height: 10),
 
         if (cfg.cachedCourses.isEmpty)
           GlassCard(
@@ -519,86 +451,225 @@ class _AutomationScreenState extends State<AutomationScreen> {
             padding: const EdgeInsets.all(20),
             child: Column(
               children: [
-                Icon(Icons.calendar_today_rounded, size: 34, color: p.textMuted),
-                const SizedBox(height: 8),
+                Icon(Icons.calendar_today_outlined, size: 28, color: p.textMuted),
+                const SizedBox(height: 10),
                 Text(
                   'هنوز درسی برای «${cfg.label}» دریافت نشده است',
-                  style: TextStyle(color: p.textPrimary, fontSize: 13.5, fontWeight: FontWeight.w700),
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    color: p.textPrimary,
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w700,
+                  ),
                 ),
-                const SizedBox(height: 10),
+                const SizedBox(height: 12),
                 GlassPillButton(
                   palette: p,
                   label: 'ورود به وادانا و دریافت دروس',
                   icon: Icons.login_rounded,
                   active: true,
-                  onPressed: () => setState(() => _subTab = 2),
+                  onPressed: () => c.setAutomationSubTab(2),
                 ),
               ],
             ),
           )
         else
-          ...cfg.cachedCourses.map((course) {
-            final isNow = activeOcc?.course.courseId == course.courseId;
-            return Padding(
-              padding: const EdgeInsets.only(bottom: 10),
-              child: GlassCard(
-                palette: p,
-                radius: 18,
-                glow: isNow,
-                padding: const EdgeInsets.all(14),
-                child: Row(
+          // Grouped Weekly Schedule List with 3px Solar-Gold Right Accent Bar
+          GlassCard(
+            palette: p,
+            padding: EdgeInsets.zero,
+            child: Column(
+              children: List.generate(cfg.cachedCourses.length, (idx) {
+                final course = cfg.cachedCourses[idx];
+                final isNow = activeOcc?.course.courseId == course.courseId;
+                final slotSummary = course.slots.isNotEmpty
+                    ? course.slots.map((s) => s.displayFa).join('  •  ')
+                    : 'زمان‌بندی هفتگی ثبت نشده است';
+
+                return Column(
                   children: [
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
+                    if (idx > 0) Divider(height: 1, indent: 16, endIndent: 16, color: p.hairline),
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
+                      child: Row(
                         children: [
-                          Text(
-                            course.title,
-                            style: TextStyle(color: p.textPrimary, fontSize: 14.5, fontWeight: FontWeight.w800),
-                          ),
-                          const SizedBox(height: 8),
-                          if (course.slots.isNotEmpty)
-                            Wrap(
-                              spacing: 6,
-                              runSpacing: 6,
-                              children: course.slots
-                                  .map((s) => StatusPill(
-                                        label: s.displayFa,
-                                        color: isNow ? p.success : p.textSecondary,
-                                        bgColor: isNow ? p.successBg : p.inputBg,
-                                        borderColor: isNow ? p.successBorder : p.cardBorder,
-                                        compact: true,
-                                      ))
-                                  .toList(),
-                            )
-                          else
-                            Text(
-                              'زمان‌بندی هفتگی ثبت نشده است',
-                              style: TextStyle(color: p.textMuted, fontSize: 11.5),
+                          Container(
+                            width: 3,
+                            height: 36,
+                            decoration: BoxDecoration(
+                              color: isNow ? p.success : p.accent,
+                              borderRadius: BorderRadius.circular(999),
                             ),
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  course.title,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    color: p.textPrimary,
+                                    fontSize: 14,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                                const SizedBox(height: 4),
+                                Text(
+                                  slotSummary,
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    color: isNow ? p.success : p.textMuted,
+                                    fontSize: 11.5,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          GlassPillButton(
+                            palette: p,
+                            label: 'ورود',
+                            height: 34,
+                            radius: 999,
+                            active: isNow,
+                            onPressed: () async {
+                              final err = await c.joinCourseNow(cfg.id, course, isAuto: false);
+                              if (err != null && mounted) {
+                                ScaffoldMessenger.of(context)
+                                    .showSnackBar(SnackBar(content: Text(err)));
+                              }
+                            },
+                          ),
                         ],
                       ),
                     ),
-                    const SizedBox(width: 10),
-                    PrimaryGlowButton(
-                      palette: p,
-                      label: 'ورود',
-                      fullWidth: false,
-                      height: 38,
-                      radius: 999,
-                      onPressed: () async {
-                        final err = await c.joinCourseNow(cfg.id, course, isAuto: false);
-                        if (err != null && mounted) {
-                          ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(err)));
-                        }
-                      },
+                  ],
+                );
+              }),
+            ),
+          ),
+      ],
+    );
+  }
+
+  Widget _buildCompactAccountStrip(AppController c, AppPalette p) {
+    final all = c.allRuntimes;
+    final activeId = c.activeRuntime.config.id;
+
+    Widget buildTile(AccountRuntime accRt) {
+      final isSel = accRt.config.id == activeId;
+      final sub = accRt.isConnected
+          ? (accRt.roomTitle.isNotEmpty ? 'در کلاس ${accRt.roomTitle}' : 'متصل به کلاس')
+          : (accRt.config.automationEnabled ? 'آماده ورود خودکار' : 'آماده اتصال');
+
+      return GlassCard(
+        palette: p,
+        radius: 15,
+        borderColor: isSel ? p.accentBorder.withValues(alpha: 0.55) : p.cardBorder,
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
+        child: InkWell(
+          onTap: () => c.switchAccount(accRt.config.id),
+          child: Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      accRt.config.label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: p.textPrimary,
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Row(
+                      children: [
+                        Container(
+                          width: 6.5,
+                          height: 6.5,
+                          decoration: BoxDecoration(
+                            color: accRt.isConnected
+                                ? p.success
+                                : (accRt.config.automationEnabled ? p.accent : p.textMuted),
+                            shape: BoxShape.circle,
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: Text(
+                            sub,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(color: p.textSecondary, fontSize: 11.5),
+                          ),
+                        ),
+                      ],
                     ),
                   ],
                 ),
               ),
-            );
-          }),
-      ],
+              const SizedBox(width: 8),
+              GestureDetector(
+                onTap: () {
+                  HapticFeedback.selectionClick();
+                  if (accRt.isConnected) {
+                    c.disconnectAccount(accRt.config.id);
+                  } else {
+                    c.switchAccount(accRt.config.id);
+                    if (accRt.config.cachedCourses.isEmpty) {
+                      c.setAutomationSubTab(2);
+                    }
+                  }
+                },
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
+                  child: Text(
+                    accRt.isConnected ? 'قطع' : (isSel ? 'فعال' : 'انتخاب'),
+                    style: TextStyle(
+                      color: accRt.isConnected
+                          ? p.danger
+                          : (isSel ? p.textMuted : p.accent),
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    if (all.length == 1) {
+      return buildTile(all.first);
+    }
+    if (all.length == 2) {
+      return Row(
+        children: [
+          Expanded(child: buildTile(all[0])),
+          const SizedBox(width: 10),
+          Expanded(child: buildTile(all[1])),
+        ],
+      );
+    }
+    return SizedBox(
+      height: 70,
+      child: ListView.separated(
+        scrollDirection: Axis.horizontal,
+        itemCount: all.length,
+        separatorBuilder: (_, _) => const SizedBox(width: 10),
+        itemBuilder: (ctx, i) => SizedBox(width: 176, child: buildTile(all[i])),
+      ),
     );
   }
 
@@ -620,11 +691,11 @@ class _AutomationScreenState extends State<AutomationScreen> {
   Widget _buildAllAccountsTab(AppController c, AppPalette p) {
     final all = c.allRuntimes;
     return ListView(
-      padding: const EdgeInsets.fromLTRB(16, 2, 16, 24),
+      padding: const EdgeInsets.fromLTRB(16, 2, 16, 28),
       children: [
         PrimaryGlowButton(
           palette: p,
-          height: 46,
+          height: 44,
           label: 'افزودن اکانت جدید برای حضور همزمان',
           icon: Icons.person_add_alt_1_rounded,
           onPressed: () => showAddAccountDialog(context, c, p),
@@ -636,7 +707,8 @@ class _AutomationScreenState extends State<AutomationScreen> {
             padding: const EdgeInsets.only(bottom: 10),
             child: GlassCard(
               palette: p,
-              glow: isSel,
+              borderColor: isSel ? p.accentBorder : p.cardBorder,
+              padding: const EdgeInsets.all(15),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
@@ -645,13 +717,17 @@ class _AutomationScreenState extends State<AutomationScreen> {
                       Expanded(
                         child: Text(
                           rt.config.label,
-                          style: TextStyle(color: p.textPrimary, fontSize: 15, fontWeight: FontWeight.w800),
+                          style: TextStyle(
+                            color: p.textPrimary,
+                            fontSize: 15,
+                            fontWeight: FontWeight.w800,
+                          ),
                         ),
                       ),
                       StatusPill(
                         label: rt.isConnected ? 'متصل' : rt.connStatusText,
                         color: rt.isConnected ? p.success : p.textMuted,
-                        bgColor: rt.isConnected ? p.successBg : p.pillBg,
+                        bgColor: rt.isConnected ? p.successBg : p.inputBg,
                         showDot: true,
                         compact: true,
                       ),
@@ -664,12 +740,22 @@ class _AutomationScreenState extends State<AutomationScreen> {
                     '${toPersianDigits(rt.messages.length)} پیام',
                     style: TextStyle(color: p.textSecondary, fontSize: 12),
                   ),
+                  const SizedBox(height: 12),
+                  Divider(height: 1, color: p.hairline),
                   const SizedBox(height: 10),
                   Row(
                     children: [
-                      Text('اتوماسیون خودکار', style: TextStyle(color: p.textPrimary, fontSize: 12.5, fontWeight: FontWeight.w600)),
-                      const SizedBox(width: 8),
-                      Switch(
+                      Text(
+                        'اتوماسیون خودکار',
+                        style: TextStyle(
+                          color: p.textPrimary,
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      MinimalSwitch(
+                        palette: p,
                         value: rt.config.automationEnabled,
                         onChanged: (v) => c.updateAccountAutomation(rt.config.id, enabled: v),
                       ),
@@ -678,7 +764,7 @@ class _AutomationScreenState extends State<AutomationScreen> {
                         GlassPillButton(
                           palette: p,
                           label: 'فعال‌کردن',
-                          height: 36,
+                          height: 34,
                           active: true,
                           onPressed: () => c.switchAccount(rt.config.id),
                         ),
@@ -688,7 +774,7 @@ class _AutomationScreenState extends State<AutomationScreen> {
                           palette: p,
                           icon: Icons.delete_outline_rounded,
                           tooltip: 'حذف اکانت',
-                          size: 36,
+                          size: 34,
                           danger: true,
                           onTap: () => c.removeAccount(rt.config.id),
                         ),
@@ -709,16 +795,21 @@ class _AutomationScreenState extends State<AutomationScreen> {
     final cfg = rt.config;
 
     return ListView(
-      padding: const EdgeInsets.fromLTRB(16, 2, 16, 24),
+      padding: const EdgeInsets.fromLTRB(16, 2, 16, 28),
       children: [
         GlassCard(
           palette: p,
+          padding: const EdgeInsets.all(16),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
                 '۱. انتخاب واحد دانشگاهی و ترم (وادامپ)',
-                style: TextStyle(color: p.textPrimary, fontSize: 14.5, fontWeight: FontWeight.w800),
+                style: TextStyle(
+                  color: p.textPrimary,
+                  fontSize: 14.5,
+                  fontWeight: FontWeight.w800,
+                ),
               ),
               const SizedBox(height: 10),
               Row(
@@ -728,7 +819,7 @@ class _AutomationScreenState extends State<AutomationScreen> {
                       controller: _unitQueryCtrl,
                       onSubmitted: (_) => _searchUnits(),
                       decoration: const InputDecoration(
-                        hintText: 'نام واحد (مثلاً: علوم و تحقیقات، تهران مرکز)',
+                        hintText: 'نام واحد (مثلاً: علوم و تحقیقات)',
                       ),
                     ),
                   ),
@@ -737,7 +828,7 @@ class _AutomationScreenState extends State<AutomationScreen> {
                     palette: p,
                     label: 'جستجو',
                     fullWidth: false,
-                    height: 48,
+                    height: 46,
                     loading: _searchingUnits,
                     onPressed: _searchUnits,
                   ),
@@ -749,8 +840,8 @@ class _AutomationScreenState extends State<AutomationScreen> {
                   constraints: const BoxConstraints(maxHeight: 190),
                   decoration: BoxDecoration(
                     color: p.inputBg,
-                    borderRadius: BorderRadius.circular(14),
-                    border: Border.all(color: p.inputBorder),
+                    borderRadius: BorderRadius.circular(13),
+                    border: Border.all(color: p.cardBorder),
                   ),
                   child: ListView.separated(
                     shrinkWrap: true,
@@ -784,8 +875,18 @@ class _AutomationScreenState extends State<AutomationScreen> {
                                 child: Column(
                                   crossAxisAlignment: CrossAxisAlignment.start,
                                   children: [
-                                    Text(u.unitName, style: TextStyle(color: p.textPrimary, fontSize: 13, fontWeight: FontWeight.w700)),
-                                    Text(u.provinceName, style: TextStyle(color: p.textMuted, fontSize: 11)),
+                                    Text(
+                                      u.unitName,
+                                      style: TextStyle(
+                                        color: p.textPrimary,
+                                        fontSize: 13,
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                    ),
+                                    Text(
+                                      u.provinceName,
+                                      style: TextStyle(color: p.textMuted, fontSize: 11),
+                                    ),
                                   ],
                                 ),
                               ),
@@ -839,12 +940,17 @@ class _AutomationScreenState extends State<AutomationScreen> {
         const SizedBox(height: 12),
         GlassCard(
           palette: p,
+          padding: const EdgeInsets.all(16),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
                 '۲. ورود دانشجویی (${cfg.label})',
-                style: TextStyle(color: p.textPrimary, fontSize: 14.5, fontWeight: FontWeight.w800),
+                style: TextStyle(
+                  color: p.textPrimary,
+                  fontSize: 14.5,
+                  fontWeight: FontWeight.w800,
+                ),
               ),
               const SizedBox(height: 10),
               TextField(
@@ -858,30 +964,40 @@ class _AutomationScreenState extends State<AutomationScreen> {
                 textDirection: TextDirection.ltr,
                 obscureText: _obscurePw,
                 decoration: InputDecoration(
-                  labelText: 'رمز عبور (رمزنگاری امن در Keystore)',
+                  labelText: 'رمز عبور (ذخیره امن در Keystore)',
                   suffixIcon: IconButton(
                     onPressed: () => setState(() => _obscurePw = !_obscurePw),
-                    icon: Icon(_obscurePw ? Icons.visibility_off_outlined : Icons.visibility_outlined),
+                    icon: Icon(
+                      _obscurePw ? Icons.visibility_off_outlined : Icons.visibility_outlined,
+                      size: 19,
+                    ),
                   ),
                 ),
               ),
-              const SizedBox(height: 6),
+              const SizedBox(height: 12),
               Row(
                 children: [
                   Expanded(
-                    child: Text('ذخیره امن رمز عبور روی گوشی', style: TextStyle(color: p.textSecondary, fontSize: 13)),
+                    child: Text(
+                      'ذخیره امن رمز عبور روی گوشی',
+                      style: TextStyle(color: p.textSecondary, fontSize: 13),
+                    ),
                   ),
-                  Switch(
+                  MinimalSwitch(
+                    palette: p,
                     value: _rememberPw,
                     onChanged: (v) => setState(() => _rememberPw = v),
                   ),
                 ],
               ),
               if (rt.vadanaError.isNotEmpty) ...[
-                const SizedBox(height: 4),
-                Text(rt.vadanaError, style: TextStyle(color: p.danger, fontSize: 12, fontWeight: FontWeight.w700)),
+                const SizedBox(height: 8),
+                Text(
+                  rt.vadanaError,
+                  style: TextStyle(color: p.danger, fontSize: 12, fontWeight: FontWeight.w700),
+                ),
               ],
-              const SizedBox(height: 12),
+              const SizedBox(height: 14),
               PrimaryGlowButton(
                 palette: p,
                 label: 'ورود و دریافت برنامه هفتگی',
@@ -899,9 +1015,11 @@ class _AutomationScreenState extends State<AutomationScreen> {
                   if (err != null) {
                     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(err)));
                   } else {
-                    setState(() => _subTab = 0);
+                    c.setAutomationSubTab(0);
                     ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(content: Text('✓ ورود موفق به وادانا و دریافت دروس انجام شد.')),
+                      const SnackBar(
+                        content: Text('✓ ورود موفق به وادانا و دریافت دروس انجام شد.'),
+                      ),
                     );
                   }
                 },
@@ -915,23 +1033,25 @@ class _AutomationScreenState extends State<AutomationScreen> {
 
   Widget _buildLogsTab(AppController c, AppPalette p) {
     if (c.logs.isEmpty) {
-      return Center(child: Text('هنوز رویدادی ثبت نشده است.', style: TextStyle(color: p.textMuted)));
+      return Center(
+        child: Text('هنوز رویدادی ثبت نشده است.', style: TextStyle(color: p.textMuted)),
+      );
     }
-    return ListView.builder(
-      padding: const EdgeInsets.fromLTRB(16, 2, 16, 24),
+    return ListView.separated(
+      padding: const EdgeInsets.fromLTRB(16, 2, 16, 28),
       itemCount: c.logs.length,
+      separatorBuilder: (_, _) => const SizedBox(height: 7),
       itemBuilder: (ctx, i) {
         final log = c.logs[i];
         final col = switch (log.level) {
           'error' => p.danger,
           'warn' => p.warn,
-          _ => p.accentSoft,
+          _ => p.accent,
         };
         return Container(
-          margin: const EdgeInsets.only(bottom: 7),
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 10),
           decoration: BoxDecoration(
-            color: p.cardSubtle,
+            color: p.cardBg,
             borderRadius: BorderRadius.circular(13),
             border: Border.all(color: p.cardBorder),
           ),
@@ -942,7 +1062,7 @@ class _AutomationScreenState extends State<AutomationScreen> {
                 toPersianDigits(log.timeStr),
                 style: TextStyle(color: col, fontSize: 11, fontWeight: FontWeight.w700),
               ),
-              const SizedBox(width: 8),
+              const SizedBox(width: 9),
               Expanded(
                 child: Text(
                   log.accountLabel.isNotEmpty ? '[${log.accountLabel}] ${log.text}' : log.text,
@@ -953,48 +1073,6 @@ class _AutomationScreenState extends State<AutomationScreen> {
           ),
         );
       },
-    );
-  }
-}
-
-class _SubPill extends StatelessWidget {
-  const _SubPill({
-    required this.palette,
-    required this.label,
-    required this.selected,
-    required this.onTap,
-  });
-
-  final AppPalette palette;
-  final String label;
-  final bool selected;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    return GestureDetector(
-      onTap: () {
-        HapticFeedback.selectionClick();
-        onTap();
-      },
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 170),
-        padding: const EdgeInsets.symmetric(horizontal: 14),
-        alignment: Alignment.center,
-        decoration: BoxDecoration(
-          color: selected ? palette.accent : palette.cardSubtle,
-          borderRadius: BorderRadius.circular(999),
-          border: Border.all(color: selected ? palette.accent : palette.cardBorder),
-        ),
-        child: Text(
-          label,
-          style: TextStyle(
-            color: selected ? palette.onAccent : palette.textSecondary,
-            fontSize: 12,
-            fontWeight: selected ? FontWeight.w800 : FontWeight.w600,
-          ),
-        ),
-      ),
     );
   }
 }

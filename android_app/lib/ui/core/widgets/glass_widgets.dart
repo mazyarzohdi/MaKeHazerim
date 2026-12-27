@@ -5,8 +5,7 @@ import '../../../core/utils/persian_utils.dart';
 import '../app_controller.dart';
 import '../theme/app_theme.dart';
 
-/// Ambient dark-obsidian / soft-light canvas with subtle warm golden radial glow,
-/// matching the exact atmosphere of our 8 approved Nano Banana screens.
+/// Calm matte obsidian / clean light canvas with whisper-subtle ambient warmth.
 class AmbientBackdrop extends StatelessWidget {
   const AmbientBackdrop({
     super.key,
@@ -24,45 +23,30 @@ class AmbientBackdrop extends StatelessWidget {
         Positioned.fill(
           child: ColoredBox(color: palette.bgBase),
         ),
-        Positioned(
-          top: -90,
-          right: -70,
-          child: IgnorePointer(
-            child: Container(
-              width: 280,
-              height: 280,
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                gradient: RadialGradient(
-                  colors: [palette.ambientPrimary, Colors.transparent],
+        if (palette.ambientPrimary.a > 0)
+          Positioned(
+            top: -120,
+            right: -90,
+            child: IgnorePointer(
+              child: Container(
+                width: 280,
+                height: 280,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  gradient: RadialGradient(
+                    colors: [palette.ambientPrimary, Colors.transparent],
+                  ),
                 ),
               ),
             ),
           ),
-        ),
-        Positioned(
-          bottom: 40,
-          left: -90,
-          child: IgnorePointer(
-            child: Container(
-              width: 260,
-              height: 260,
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                gradient: RadialGradient(
-                  colors: [palette.ambientSecondary, Colors.transparent],
-                ),
-              ),
-            ),
-          ),
-        ),
         Positioned.fill(child: child),
       ],
     );
   }
 }
 
-/// Clean single-layer translucent card with optional subtle ambient highlight.
+/// Borderless tonal-elevation card with whisper-subtle hairline separation.
 class GlassCard extends StatelessWidget {
   const GlassCard({
     super.key,
@@ -71,7 +55,7 @@ class GlassCard extends StatelessWidget {
     this.padding = const EdgeInsets.all(14),
     this.borderColor,
     this.backgroundColor,
-    this.radius = 20,
+    this.radius = 18,
     this.glow = false,
   });
 
@@ -91,27 +75,21 @@ class GlassCard extends StatelessWidget {
         borderRadius: BorderRadius.circular(radius),
         border: Border.all(
           color: borderColor ?? (glow ? palette.accentBorder : palette.cardBorder),
-          width: glow ? 1.2 : 1,
+          width: glow ? 1.1 : 0.85,
         ),
         boxShadow: [
           if (glow)
             BoxShadow(
-              color: palette.accentGlow,
-              blurRadius: 22,
+              color: palette.accentGlow.withValues(alpha: 0.14),
+              blurRadius: 18,
               spreadRadius: -4,
-              offset: const Offset(0, 6),
-            )
-          else if (palette.isDark)
-            BoxShadow(
-              color: Colors.black.withValues(alpha: 0.28),
-              blurRadius: 16,
-              offset: const Offset(0, 6),
-            )
-          else
-            BoxShadow(
-              color: const Color(0xFF0F172A).withValues(alpha: 0.05),
-              blurRadius: 14,
               offset: const Offset(0, 4),
+            )
+          else if (!palette.isDark)
+            BoxShadow(
+              color: const Color(0xFF0F172A).withValues(alpha: 0.04),
+              blurRadius: 10,
+              offset: const Offset(0, 2),
             ),
         ],
       ),
@@ -124,25 +102,143 @@ class GlassCard extends StatelessWidget {
   }
 }
 
-/// Crisp brand mark with dark rounded frame (matches all 8 mockups).
+/// Crisp brand mark with zero clunky frame (directly on canvas like the approved redesigns).
 class BrandLogoBadge extends StatelessWidget {
-  const BrandLogoBadge({super.key, required this.palette, this.size = 38});
+  const BrandLogoBadge({super.key, required this.palette, this.size = 34});
 
   final AppPalette palette;
   final double size;
 
   @override
   Widget build(BuildContext context) {
-    return Container(
+    return SizedBox(
       width: size,
       height: size,
-      padding: EdgeInsets.all(size * 0.12),
-      decoration: BoxDecoration(
-        color: palette.isDark ? const Color(0xFF141A26) : const Color(0xFF0F172A),
-        borderRadius: BorderRadius.circular(size * 0.28),
-        border: Border.all(color: palette.accentBorder.withValues(alpha: 0.45)),
-      ),
       child: Image.asset('assets/icons/app_logo.png', fit: BoxFit.contain),
+    );
+  }
+}
+
+/// Compact top-left "ورود" shortcut pill displayed ONLY when no Vadana account is logged in.
+class VadanaLoginButton extends StatelessWidget {
+  const VadanaLoginButton({
+    super.key,
+    required this.controller,
+    required this.palette,
+    this.hideWhen = false,
+  });
+
+  final AppController controller;
+  final AppPalette palette;
+  final bool hideWhen;
+
+  @override
+  Widget build(BuildContext context) {
+    if (hideWhen || controller.hasAnyVadanaLogin) {
+      return const SizedBox.shrink();
+    }
+    return Tooltip(
+      message: 'ورود به حساب وادانا',
+      child: Material(
+        key: const Key('vadana_top_login_button'),
+        color: palette.accent,
+        borderRadius: BorderRadius.circular(999),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(999),
+          onTap: () {
+            HapticFeedback.lightImpact();
+            controller.openVadanaLogin();
+          },
+          child: Container(
+            height: 32,
+            padding: const EdgeInsets.symmetric(horizontal: 11),
+            alignment: Alignment.center,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(Icons.login_rounded, size: 15, color: palette.onAccent),
+                const SizedBox(width: 5),
+                Text(
+                  'ورود',
+                  style: TextStyle(
+                    color: palette.onAccent,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Sleek iOS/Linear-inspired 44x26 animated toggle switch (replaces chunky Material Switch).
+class MinimalSwitch extends StatelessWidget {
+  const MinimalSwitch({
+    super.key,
+    required this.palette,
+    required this.value,
+    required this.onChanged,
+  });
+
+  final AppPalette palette;
+  final bool value;
+  final ValueChanged<bool>? onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final enabled = onChanged != null;
+    final trackColor = value
+        ? palette.accent
+        : (palette.isDark ? const Color(0xFF282D3A) : const Color(0xFFD5DAE3));
+    return Semantics(
+      toggled: value,
+      enabled: enabled,
+      child: GestureDetector(
+        onTap: enabled
+            ? () {
+                HapticFeedback.selectionClick();
+                onChanged!(!value);
+              }
+            : null,
+        child: Opacity(
+          opacity: enabled ? 1.0 : 0.45,
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 180),
+            curve: Curves.easeOutCubic,
+            width: 44,
+            height: 26,
+            padding: const EdgeInsets.all(3),
+            decoration: BoxDecoration(
+              color: trackColor,
+              borderRadius: BorderRadius.circular(999),
+            ),
+            child: AnimatedAlign(
+              duration: const Duration(milliseconds: 180),
+              curve: Curves.easeOutCubic,
+              alignment: value ? Alignment.centerRight : Alignment.centerLeft,
+              child: Container(
+                width: 20,
+                height: 20,
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  shape: BoxShape.circle,
+                  boxShadow: [
+                    BoxShadow(
+                      color: Colors.black.withValues(alpha: 0.25),
+                      blurRadius: 4,
+                      offset: const Offset(0, 1),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
     );
   }
 }
@@ -155,6 +251,7 @@ class StatusPill extends StatelessWidget {
     required this.color,
     required this.bgColor,
     this.borderColor,
+    this.dotColor,
     this.icon,
     this.showDot = false,
     this.compact = false,
@@ -164,6 +261,7 @@ class StatusPill extends StatelessWidget {
   final Color color;
   final Color bgColor;
   final Color? borderColor;
+  final Color? dotColor;
   final IconData? icon;
   final bool showDot;
   final bool compact;
@@ -178,16 +276,16 @@ class StatusPill extends StatelessWidget {
       decoration: BoxDecoration(
         color: bgColor,
         borderRadius: BorderRadius.circular(999),
-        border: Border.all(color: borderColor ?? color.withValues(alpha: 0.4)),
+        border: borderColor != null ? Border.all(color: borderColor!, width: 0.85) : null,
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
           if (showDot) ...[
             Container(
-              width: 7,
-              height: 7,
-              decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+              width: 6.5,
+              height: 6.5,
+              decoration: BoxDecoration(color: dotColor ?? color, shape: BoxShape.circle),
             ),
             const SizedBox(width: 6),
           ],
@@ -213,7 +311,7 @@ class StatusPill extends StatelessWidget {
   }
 }
 
-/// Primary golden-gradient (or danger) CTA button with soft glow and haptic press.
+/// Primary matte solar-gold (or restrained soft-crimson danger) CTA button.
 class PrimaryGlowButton extends StatelessWidget {
   const PrimaryGlowButton({
     super.key,
@@ -224,8 +322,8 @@ class PrimaryGlowButton extends StatelessWidget {
     this.loading = false,
     this.danger = false,
     this.fullWidth = true,
-    this.height = 48,
-    this.radius = 15,
+    this.height = 46,
+    this.radius = 14,
   });
 
   final AppPalette palette;
@@ -241,28 +339,18 @@ class PrimaryGlowButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final enabled = !loading && onPressed != null;
-    final fg = danger ? Colors.white : palette.onAccent;
-    final gradColors = danger
-        ? [palette.danger, const Color(0xFFDC2626)]
-        : [palette.accent, palette.accentDeep];
+    final fg = danger ? palette.danger : palette.onAccent;
+    final bg = danger ? palette.dangerBg : palette.accent;
 
     return Opacity(
-      opacity: enabled ? 1.0 : 0.55,
+      opacity: enabled ? 1.0 : 0.48,
       child: Container(
         height: height,
         width: fullWidth ? double.infinity : null,
         decoration: BoxDecoration(
-          gradient: LinearGradient(colors: gradColors),
+          color: bg,
           borderRadius: BorderRadius.circular(radius),
-          boxShadow: enabled
-              ? [
-                  BoxShadow(
-                    color: (danger ? palette.danger : palette.accent).withValues(alpha: 0.28),
-                    blurRadius: 16,
-                    offset: const Offset(0, 4),
-                  ),
-                ]
-              : null,
+          border: danger ? Border.all(color: palette.dangerBorder, width: 1) : null,
         ),
         child: Material(
           color: Colors.transparent,
@@ -275,12 +363,12 @@ class PrimaryGlowButton extends StatelessWidget {
                   }
                 : null,
             child: Padding(
-              padding: EdgeInsets.symmetric(horizontal: fullWidth ? 18 : 13),
+              padding: EdgeInsets.symmetric(horizontal: fullWidth ? 18 : 14),
               child: Center(
                 child: loading
                     ? SizedBox(
-                        width: 20,
-                        height: 20,
+                        width: 19,
+                        height: 19,
                         child: CircularProgressIndicator(strokeWidth: 2.2, color: fg),
                       )
                     : Row(
@@ -288,8 +376,8 @@ class PrimaryGlowButton extends StatelessWidget {
                         mainAxisAlignment: MainAxisAlignment.center,
                         children: [
                           if (icon != null) ...[
-                            Icon(icon, size: 19, color: fg),
-                            const SizedBox(width: 8),
+                            Icon(icon, size: 18, color: fg),
+                            const SizedBox(width: 7),
                           ],
                           Flexible(
                             child: Text(
@@ -298,7 +386,7 @@ class PrimaryGlowButton extends StatelessWidget {
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(
                                 color: fg,
-                                fontSize: 14,
+                                fontSize: 13.5,
                                 fontWeight: FontWeight.w800,
                               ),
                             ),
@@ -314,7 +402,7 @@ class PrimaryGlowButton extends StatelessWidget {
   }
 }
 
-/// Secondary frosted pill / outlined button with haptic feedback.
+/// Secondary tonal pill button with whisper border & haptic feedback.
 class GlassPillButton extends StatelessWidget {
   const GlassPillButton({
     super.key,
@@ -323,7 +411,7 @@ class GlassPillButton extends StatelessWidget {
     required this.onPressed,
     this.icon,
     this.active = false,
-    this.height = 42,
+    this.height = 40,
     this.radius = 999,
     this.color,
     this.bgColor,
@@ -346,14 +434,14 @@ class GlassPillButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final fg = color ?? (active ? palette.accentSoft : palette.textPrimary);
-    final bg = bgColor ?? (active ? palette.accentBg : palette.cardSubtle);
+    final bg = bgColor ?? (active ? palette.accentBg : palette.inputBg);
     final bd = borderColor ?? (active ? palette.accentBorder : palette.cardBorder);
 
     final child = Material(
       color: bg,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(radius),
-        side: BorderSide(color: bd, width: active ? 1.3 : 1),
+        side: BorderSide(color: bd, width: active ? 1.1 : 0.85),
       ),
       child: InkWell(
         borderRadius: BorderRadius.circular(radius),
@@ -372,7 +460,7 @@ class GlassPillButton extends StatelessWidget {
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
               if (icon != null) ...[
-                Icon(icon, size: 17, color: fg),
+                Icon(icon, size: 16, color: fg),
                 const SizedBox(width: 6),
               ],
               Flexible(
@@ -382,7 +470,7 @@ class GlassPillButton extends StatelessWidget {
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     fontSize: 12.5,
-                    fontWeight: active ? FontWeight.w800 : FontWeight.w700,
+                    fontWeight: active ? FontWeight.w700 : FontWeight.w600,
                     color: fg,
                   ),
                 ),
@@ -396,7 +484,7 @@ class GlassPillButton extends StatelessWidget {
   }
 }
 
-/// Circular 44dp frosted icon action button (e.g. controls, search, back, refresh).
+/// Minimalist circular icon action button (frameless option for borderless headers).
 class FrostedIconButton extends StatelessWidget {
   const FrostedIconButton({
     super.key,
@@ -406,8 +494,10 @@ class FrostedIconButton extends StatelessWidget {
     required this.onTap,
     this.active = false,
     this.danger = false,
-    this.size = 44,
+    this.size = 40,
     this.badgeDot = false,
+    this.bare = false,
+    this.badgeColor,
   });
 
   final AppPalette palette;
@@ -418,15 +508,21 @@ class FrostedIconButton extends StatelessWidget {
   final bool danger;
   final double size;
   final bool badgeDot;
+  final bool bare;
+  final Color? badgeColor;
 
   @override
   Widget build(BuildContext context) {
-    final bg = danger
-        ? palette.dangerBg
-        : (active ? palette.accentBg : palette.cardSubtle);
-    final bd = danger
-        ? palette.dangerBorder
-        : (active ? palette.accentBorder : palette.cardBorder);
+    final bg = bare
+        ? Colors.transparent
+        : (danger
+            ? palette.dangerBg
+            : (active ? palette.accentBg : palette.cardBg));
+    final bd = bare
+        ? Colors.transparent
+        : (danger
+            ? palette.dangerBorder
+            : (active ? palette.accentBorder : palette.cardBorder));
     final fg = danger
         ? palette.danger
         : (active ? palette.accent : palette.textSecondary);
@@ -438,7 +534,9 @@ class FrostedIconButton extends StatelessWidget {
         children: [
           Material(
             color: bg,
-            shape: CircleBorder(side: BorderSide(color: bd)),
+            shape: CircleBorder(
+              side: bare ? BorderSide.none : BorderSide(color: bd, width: 0.85),
+            ),
             child: InkWell(
               customBorder: const CircleBorder(),
               onTap: () {
@@ -454,13 +552,13 @@ class FrostedIconButton extends StatelessWidget {
           ),
           if (badgeDot)
             Positioned(
-              top: 2,
-              left: 2,
+              top: bare ? 6 : 2,
+              left: bare ? 6 : 2,
               child: Container(
-                width: 9,
-                height: 9,
+                width: 8,
+                height: 8,
                 decoration: BoxDecoration(
-                  color: palette.danger,
+                  color: badgeColor ?? palette.accent,
                   shape: BoxShape.circle,
                   border: Border.all(color: palette.bgBase, width: 1.5),
                 ),
@@ -472,7 +570,7 @@ class FrostedIconButton extends StatelessWidget {
   }
 }
 
-/// Sleek full-width pill segmented control (used in Quizzes, Settings Theme, etc.).
+/// Calm Apple-style segmented control (dark surface pill + elevated tonal active pill).
 class PillSegmentedBar extends StatelessWidget {
   const PillSegmentedBar({
     super.key,
@@ -480,45 +578,51 @@ class PillSegmentedBar extends StatelessWidget {
     required this.labels,
     required this.selectedIndex,
     required this.onSelected,
+    this.height = 42,
+    this.radius = 14,
   });
 
   final AppPalette palette;
   final List<String> labels;
   final int selectedIndex;
   final ValueChanged<int> onSelected;
+  final double height;
+  final double radius;
 
   @override
   Widget build(BuildContext context) {
     return Container(
-      height: 44,
+      height: height,
       padding: const EdgeInsets.all(4),
       decoration: BoxDecoration(
-        color: palette.cardSubtle,
-        borderRadius: BorderRadius.circular(999),
-        border: Border.all(color: palette.cardBorder),
+        color: palette.cardBg,
+        borderRadius: BorderRadius.circular(radius),
+        border: Border.all(color: palette.cardBorder, width: 0.85),
       ),
       child: Row(
         children: List.generate(labels.length, (i) {
           final sel = i == selectedIndex;
           return Expanded(
             child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
               onTap: () {
                 HapticFeedback.selectionClick();
                 onSelected(i);
               },
               child: AnimatedContainer(
-                duration: const Duration(milliseconds: 190),
+                duration: const Duration(milliseconds: 180),
                 curve: Curves.easeOutCubic,
                 alignment: Alignment.center,
+                padding: const EdgeInsets.symmetric(horizontal: 6),
                 decoration: BoxDecoration(
-                  color: sel ? palette.accent : Colors.transparent,
-                  borderRadius: BorderRadius.circular(999),
-                  boxShadow: sel
+                  color: sel ? palette.segmentActiveBg : Colors.transparent,
+                  borderRadius: BorderRadius.circular(radius - 3),
+                  boxShadow: sel && !palette.isDark
                       ? [
                           BoxShadow(
-                            color: palette.accentGlow,
-                            blurRadius: 10,
-                            offset: const Offset(0, 2),
+                            color: Colors.black.withValues(alpha: 0.06),
+                            blurRadius: 6,
+                            offset: const Offset(0, 1),
                           ),
                         ]
                       : null,
@@ -528,7 +632,7 @@ class PillSegmentedBar extends StatelessWidget {
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
-                    color: sel ? palette.onAccent : palette.textSecondary,
+                    color: sel ? palette.textPrimary : palette.textSecondary,
                     fontSize: 12.5,
                     fontWeight: sel ? FontWeight.w800 : FontWeight.w600,
                   ),
@@ -542,130 +646,170 @@ class PillSegmentedBar extends StatelessWidget {
   }
 }
 
-/// Sleek multi-account pill switcher with glowing active border & floating red unread badge
-/// (exact match to Nano Banana Screen 1).
-class AccountSwitcherBar extends StatelessWidget {
-  const AccountSwitcherBar({
-    super.key,
-    required this.controller,
-    required this.palette,
-    this.onAddAccount,
-  });
-
-  final AppController controller;
-  final AppPalette palette;
-  final VoidCallback? onAddAccount;
-
-  @override
-  Widget build(BuildContext context) {
-    final runtimes = controller.allRuntimes;
-    final activeId = controller.activeRuntime.config.id;
-
-    return SizedBox(
-      height: 48,
-      child: ListView.separated(
-        scrollDirection: Axis.horizontal,
-        clipBehavior: Clip.none,
-        padding: const EdgeInsets.symmetric(horizontal: 16),
-        itemCount: runtimes.length + 1,
-        separatorBuilder: (_, _) => const SizedBox(width: 10),
-        itemBuilder: (context, index) {
-          if (index == runtimes.length) {
-            return FrostedIconButton(
-              palette: palette,
-              icon: Icons.add_rounded,
-              tooltip: 'افزودن اکانت جدید',
-              size: 42,
-              onTap: onAddAccount ?? () => showAddAccountDialog(context, controller, palette),
-            );
-          }
-
-          final rt = runtimes[index];
-          final selected = rt.config.id == activeId;
-          final dotColor = rt.isConnected
-              ? palette.success
-              : (rt.isBusyConnecting ? palette.warn : palette.textMuted);
-          final labelText = rt.config.studentName.isNotEmpty
-              ? '${rt.config.label} (${rt.config.studentName.split(' ').first})'
-              : rt.config.label;
-
-          return Stack(
-            clipBehavior: Clip.none,
-            children: [
-              Material(
-                color: selected ? palette.accentBg : palette.cardSubtle,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(999),
-                  side: BorderSide(
-                    color: selected ? palette.accent : palette.cardBorder,
-                    width: selected ? 1.5 : 1,
-                  ),
-                ),
-                child: InkWell(
-                  borderRadius: BorderRadius.circular(999),
-                  onTap: () {
-                    HapticFeedback.selectionClick();
-                    controller.switchAccount(rt.config.id);
-                  },
+/// Sleek Account Switcher Bottom Sheet (replaces the cluttered floating account bar on Live Chat).
+Future<void> showAccountSwitcherSheet(
+  BuildContext context, {
+  required AppController controller,
+  required AppPalette palette,
+}) async {
+  HapticFeedback.lightImpact();
+  await showModalBottomSheet<void>(
+    context: context,
+    backgroundColor: palette.bgElevated,
+    shape: const RoundedRectangleBorder(
+      borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+    ),
+    builder: (ctx) => ListenableBuilder(
+      listenable: controller,
+      builder: (ctx, _) {
+        final runtimes = controller.allRuntimes;
+        final activeId = controller.activeRuntime.config.id;
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Center(
                   child: Container(
-                    height: 42,
-                    padding: const EdgeInsets.symmetric(horizontal: 15),
-                    alignment: Alignment.center,
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Container(
-                          width: 8,
-                          height: 8,
-                          decoration: BoxDecoration(
-                            color: dotColor,
-                            shape: BoxShape.circle,
-                            boxShadow: rt.isConnected
-                                ? [BoxShadow(color: palette.success.withValues(alpha: 0.6), blurRadius: 6)]
-                                : null,
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        Text(
-                          labelText,
-                          style: TextStyle(
-                            color: selected ? palette.textPrimary : palette.textSecondary,
-                            fontSize: 13,
-                            fontWeight: selected ? FontWeight.w800 : FontWeight.w600,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-              if (rt.unreadCount > 0)
-                Positioned(
-                  top: -5,
-                  left: -4,
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                    width: 38,
+                    height: 4,
                     decoration: BoxDecoration(
-                      color: palette.danger,
+                      color: palette.textMuted.withValues(alpha: 0.35),
                       borderRadius: BorderRadius.circular(999),
-                      border: Border.all(color: palette.bgBase, width: 1.5),
                     ),
-                    child: Text(
-                      toPersianDigits(rt.unreadCount > 99 ? '99+' : rt.unreadCount),
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 10,
-                        fontWeight: FontWeight.w800,
+                  ),
+                ),
+                const SizedBox(height: 14),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        'انتخاب اکانت فعال',
+                        style: TextStyle(
+                          color: palette.textPrimary,
+                          fontSize: 15.5,
+                          fontWeight: FontWeight.w800,
+                        ),
                       ),
                     ),
+                    TextButton.icon(
+                      onPressed: () {
+                        Navigator.pop(ctx);
+                        showAddAccountDialog(context, controller, palette);
+                      },
+                      icon: Icon(Icons.add_rounded, size: 17, color: palette.accent),
+                      label: Text(
+                        'افزودن اکانت',
+                        style: TextStyle(
+                          color: palette.accent,
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                Flexible(
+                  child: ListView.separated(
+                    shrinkWrap: true,
+                    itemCount: runtimes.length,
+                    separatorBuilder: (_, _) => const SizedBox(height: 8),
+                    itemBuilder: (c, i) {
+                      final rt = runtimes[i];
+                      final sel = rt.config.id == activeId;
+                      final dotColor = rt.isConnected
+                          ? palette.success
+                          : (rt.isBusyConnecting ? palette.warn : palette.textMuted);
+                      final sub = rt.isConnected
+                          ? (rt.roomTitle.isNotEmpty ? 'متصل • ${rt.roomTitle}' : 'متصل به کلاس')
+                          : (rt.config.studentName.isNotEmpty
+                              ? rt.config.studentName
+                              : rt.connStatusText);
+                      return Material(
+                        color: sel ? palette.accentBg : palette.cardBg,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(14),
+                          side: BorderSide(
+                            color: sel ? palette.accentBorder : palette.cardBorder,
+                          ),
+                        ),
+                        child: InkWell(
+                          borderRadius: BorderRadius.circular(14),
+                          onTap: () {
+                            HapticFeedback.selectionClick();
+                            controller.switchAccount(rt.config.id);
+                            Navigator.pop(ctx);
+                          },
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                            child: Row(
+                              children: [
+                                Container(
+                                  width: 8,
+                                  height: 8,
+                                  decoration: BoxDecoration(color: dotColor, shape: BoxShape.circle),
+                                ),
+                                const SizedBox(width: 11),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        rt.config.label,
+                                        style: TextStyle(
+                                          color: sel ? palette.accentSoft : palette.textPrimary,
+                                          fontSize: 13.5,
+                                          fontWeight: FontWeight.w800,
+                                        ),
+                                      ),
+                                      const SizedBox(height: 2),
+                                      Text(
+                                        sub,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(color: palette.textMuted, fontSize: 11.5),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                if (rt.unreadCount > 0) ...[
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                                    decoration: BoxDecoration(
+                                      color: palette.danger,
+                                      borderRadius: BorderRadius.circular(999),
+                                    ),
+                                    child: Text(
+                                      toPersianDigits(rt.unreadCount > 99 ? '99+' : rt.unreadCount),
+                                      style: const TextStyle(
+                                        color: Colors.white,
+                                        fontSize: 10.5,
+                                        fontWeight: FontWeight.w800,
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 8),
+                                ],
+                                if (sel)
+                                  Icon(Icons.check_circle_rounded, color: palette.accent, size: 20),
+                              ],
+                            ),
+                          ),
+                        ),
+                      );
+                    },
                   ),
                 ),
-            ],
-          );
-        },
-      ),
-    );
-  }
+              ],
+            ),
+          ),
+        );
+      },
+    ),
+  );
 }
 
 /// Reusable sleek Bottom Sheet selector (replaces clunky Material Dropdowns!).
@@ -691,7 +835,7 @@ Future<T?> showFrostedPickerSheet<T>({
           children: [
             Center(
               child: Container(
-                width: 40,
+                width: 38,
                 height: 4,
                 decoration: BoxDecoration(
                   color: palette.textMuted.withValues(alpha: 0.35),
@@ -714,10 +858,10 @@ Future<T?> showFrostedPickerSheet<T>({
                   final opt = options[i];
                   final sel = opt.value == selectedValue;
                   return Material(
-                    color: sel ? palette.accentBg : palette.cardSubtle,
+                    color: sel ? palette.accentBg : palette.cardBg,
                     shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(14),
-                      side: BorderSide(color: sel ? palette.accent : palette.cardBorder),
+                      side: BorderSide(color: sel ? palette.accentBorder : palette.cardBorder),
                     ),
                     child: InkWell(
                       borderRadius: BorderRadius.circular(14),
@@ -777,7 +921,7 @@ Future<void> showAddAccountDialog(
     context: context,
     builder: (ctx) => AlertDialog(
       backgroundColor: palette.bgElevated,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
       title: Text(
         'افزودن اکانت جدید',
         style: TextStyle(color: palette.textPrimary, fontWeight: FontWeight.w800, fontSize: 16),

@@ -27,6 +27,7 @@ import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
+import java.util.concurrent.Executors
 
 class MainActivity : FlutterActivity() {
     companion object {
@@ -53,6 +54,9 @@ class MainActivity : FlutterActivity() {
     private lateinit var vault: SecureVault
     private lateinit var vpnInspector: NetworkVpnInspector
     private lateinit var audioBridge: AudioBridge
+    private lateinit var classMediaBridge: ClassMediaBridge
+    private val mediaPdfExecutor = Executors.newSingleThreadExecutor()
+    private val mediaStreamExecutor = Executors.newSingleThreadExecutor()
     private var micEventSink: EventChannel.EventSink? = null
     private var pendingPermResult: MethodChannel.Result? = null
     private var pendingPermCode: Int = 0
@@ -66,6 +70,15 @@ class MainActivity : FlutterActivity() {
                 micEventSink?.success(chunk)
             } catch (_: Throwable) {
             }
+        }
+        classMediaBridge = ClassMediaBridge(applicationContext) { accountId, speakers ->
+            emitNativeEvent(
+                mapOf(
+                    "event" to "class_voice_speakers",
+                    "accountId" to accountId,
+                    "speakers" to speakers
+                )
+            )
         }
 
         EventChannel(flutterEngine.dartExecutor.binaryMessenger, MIC_EVENT_CHANNEL).setStreamHandler(
@@ -318,6 +331,102 @@ class MainActivity : FlutterActivity() {
                 }
             }
 
+            // ---- Shared Class Media (PDF, Live VoIP Voice, Live Screen Share, Gallery) ----
+            "openPdfDocument" -> {
+                val docId = call.argument<String>("docId") ?: ""
+                val bytes = call.argument<ByteArray>("bytes") ?: ByteArray(0)
+                mediaPdfExecutor.execute {
+                    val res = classMediaBridge.openPdf(docId, bytes)
+                    mainHandler.post { result.success(res) }
+                }
+            }
+
+            "renderPdfPage" -> {
+                val docId = call.argument<String>("docId") ?: ""
+                val pageNum = call.argument<Int>("pageNum") ?: 1
+                val maxWidth = call.argument<Int>("maxWidth") ?: 1440
+                mediaPdfExecutor.execute {
+                    val res = classMediaBridge.renderPdfPage(docId, pageNum, maxWidth)
+                    mainHandler.post { result.success(res) }
+                }
+            }
+
+            "closePdfDocument" -> {
+                val docId = call.argument<String>("docId") ?: ""
+                mediaPdfExecutor.execute {
+                    classMediaBridge.closePdf(docId)
+                    mainHandler.post { result.success(true) }
+                }
+            }
+
+            "configureClassVoice" -> {
+                val muted = call.argument<Boolean>("muted")
+                val volume = call.argument<Double>("volume")
+                val activeAccount = call.argument<String>("activeAccountId")
+                val onlyActive = call.argument<Boolean>("activeAccountOnly")
+                classMediaBridge.configureVoiceMixer(muted, volume, activeAccount, onlyActive)
+                result.success(true)
+            }
+
+            "feedClassAudioPacket" -> {
+                val accountId = call.argument<String>("accountId") ?: ""
+                val speakerKey = call.argument<String>("speakerKey") ?: ""
+                val speakerName = call.argument<String>("speakerName") ?: "سخنران"
+                val payload = call.argument<ByteArray>("payload") ?: ByteArray(0)
+                mediaStreamExecutor.execute {
+                    val codec = classMediaBridge.feedAudioPacket(accountId, speakerKey, speakerName, payload)
+                    mainHandler.post { result.success(codec) }
+                }
+            }
+
+            "removeClassVoiceSpeaker" -> {
+                val accountId = call.argument<String>("accountId") ?: ""
+                val speakerKey = call.argument<String>("speakerKey") ?: ""
+                classMediaBridge.removeVoiceSpeaker(accountId, speakerKey)
+                result.success(true)
+            }
+
+            "clearClassVoiceAccount" -> {
+                val accountId = call.argument<String>("accountId") ?: ""
+                classMediaBridge.clearVoiceAccount(accountId)
+                result.success(true)
+            }
+
+            "feedClassVideoPacket" -> {
+                val streamKey = call.argument<String>("streamKey") ?: ""
+                val payload = call.argument<ByteArray>("payload") ?: ByteArray(0)
+                val maxWidth = call.argument<Int>("maxWidth") ?: 1440
+                mediaStreamExecutor.execute {
+                    val res = classMediaBridge.feedVideoPacket(streamKey, payload, maxWidth)
+                    mainHandler.post { result.success(res) }
+                }
+            }
+
+            "closeClassVideoStream" -> {
+                val streamKey = call.argument<String>("streamKey") ?: ""
+                mediaStreamExecutor.execute {
+                    classMediaBridge.closeVideoStream(streamKey)
+                    mainHandler.post { result.success(true) }
+                }
+            }
+
+            "saveImageToGallery" -> {
+                val bytes = call.argument<ByteArray>("bytes") ?: ByteArray(0)
+                val fileName = call.argument<String>("fileName") ?: "class_slide.png"
+                val mimeType = call.argument<String>("mimeType") ?: "image/png"
+                mediaPdfExecutor.execute {
+                    val res = classMediaBridge.saveImageToGallery(bytes, fileName, mimeType)
+                    mainHandler.post { result.success(res) }
+                }
+            }
+
+            "shareImageFile" -> {
+                val bytes = call.argument<ByteArray>("bytes") ?: ByteArray(0)
+                val fileName = call.argument<String>("fileName") ?: "class_slide.png"
+                val mimeType = call.argument<String>("mimeType") ?: "image/png"
+                result.success(classMediaBridge.shareImageFile(bytes, fileName, mimeType))
+            }
+
             else -> result.notImplemented()
         }
     }
@@ -541,6 +650,11 @@ class MainActivity : FlutterActivity() {
 
     override fun onDestroy() {
         audioBridge.dispose()
+        if (::classMediaBridge.isInitialized) {
+            classMediaBridge.dispose()
+        }
+        mediaPdfExecutor.shutdownNow()
+        mediaStreamExecutor.shutdownNow()
         super.onDestroy()
     }
 }

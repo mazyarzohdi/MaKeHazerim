@@ -1,7 +1,7 @@
 import 'dart:convert';
 
 const String appNameFa = 'ما که حاضریم';
-const String appVersion = '0.1.0';
+const String appVersion = '0.1.1';
 
 const List<String> weekdayNamesFa = <String>[
   'شنبه',

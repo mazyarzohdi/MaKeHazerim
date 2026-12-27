@@ -35,6 +35,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
+_SHARE_MEDIA_IMPORT_ERROR = ""
 try:
     from ac_share_media import (
         FlvVideoStreamDecoder,
@@ -50,10 +51,11 @@ try:
         parse_ws_binary_ns_packet,
     )
     HAS_SHARE_MEDIA = True
-except Exception:
+except Exception as _sm_exc:
     NS_PKT_AUDIO = 3
     NS_PKT_VIDEO = 4
     HAS_SHARE_MEDIA = False
+    _SHARE_MEDIA_IMPORT_ERROR = str(_sm_exc)
 
 try:
     from ac_audio_player import FlvAudioStreamDecoder
@@ -638,17 +640,63 @@ def _parse_http_headers(head_raw: str) -> Dict[str, str]:
     return headers
 
 
+def _norm_id(val: Any) -> str:
+    """
+    Normalize Adobe Connect AMF0 numeric/string IDs (e.g., 15.0, 15, '15.0', '15')
+    to canonical string form ('15') so SharedObject slots and numeric fields match.
+    """
+    if val is None or isinstance(val, bool):
+        return ""
+    if isinstance(val, int):
+        return str(val)
+    if isinstance(val, float):
+        if val != val:  # NaN
+            return ""
+        return str(int(val)) if val.is_integer() else str(val)
+    s = str(val).strip()
+    if not s or s.lower() in ("none", "null", "undefined", "nan"):
+        return ""
+    if re.fullmatch(r"-?\d+\.0+", s):
+        return s.split(".", 1)[0]
+    return s
+
+
+def _encode_http_target(path: str, query: str) -> str:
+    """
+    Percent-encode spaces and non-ASCII UTF-8 bytes in HTTP/1.1 request-target while
+    preserving valid existing %XX escapes and URL delimiters.
+    """
+    raw_path = path or "/"
+    # Avoid double-encoding valid %XX sequences while encoding spaces & Persian UTF-8
+    safe_path = urllib.parse.quote(raw_path, safe="/:@!$&'()*+,;=-._~%")
+    if not query:
+        return safe_path
+    safe_query = urllib.parse.quote(query, safe="=&/:@!$'()*+,;=-._~%?")
+    return f"{safe_path}?{safe_query}"
+
+
+def _sanitize_url_for_log(url: str) -> str:
+    """Strip sensitive query tokens (ticket/session) before writing URLs to user logs."""
+    try:
+        p = urllib.parse.urlparse(url)
+        return f"{p.scheme}://{p.netloc}{p.path}"
+    except Exception:
+        return url.split("?", 1)[0]
+
+
 def direct_https_get_bytes(
     net: DirectNetworkConfig,
     url: str,
     session_cookie: Optional[str] = None,
+    referer: Optional[str] = None,
     timeout: float = 25.0,
     max_bytes: int = 35 * 1024 * 1024,
     max_redirects: int = 5,
 ) -> Tuple[int, str, bytes, str]:
     """
     Binary-safe HTTP(S) GET over DirectNetworkConfig (bypassing VPN/system proxies).
-    Follows redirects, handles chunked/gzip/deflate, and caps response size.
+    Properly percent-encodes spaces/UTF-8 filenames, follows redirects, respects
+    Content-Length, handles chunked/gzip/deflate, and caps response size.
     Returns (status_code, content_type, body_bytes, final_url).
     """
     current_url = url.strip()
@@ -659,9 +707,7 @@ def direct_https_get_bytes(
         if not host:
             raise ValueError(f"Invalid URL (missing host): {current_url}")
         port = parsed.port or (443 if scheme == "https" else 80)
-        path_q = parsed.path or "/"
-        if parsed.query:
-            path_q += "?" + parsed.query
+        path_q = _encode_http_target(parsed.path or "/", parsed.query or "")
         host_header = f"{host}:{port}" if parsed.port else host
 
         raw_sock, _ip = net.open_tcp(host, port, timeout=timeout)
@@ -680,21 +726,39 @@ def direct_https_get_bytes(
                 "Accept-Encoding: gzip, deflate",
                 "Connection: close",
             ]
+            if referer:
+                req_lines.append(f"Referer: {referer}")
             if session_cookie:
                 req_lines.append(f"Cookie: BREEZESESSION={session_cookie}")
-            conn_sock.sendall(("\r\n".join(req_lines) + "\r\n\r\n").encode("utf-8"))
+            conn_sock.sendall(("\r\n".join(req_lines) + "\r\n\r\n").encode("ascii"))
 
-            chunks: List[bytes] = []
-            total = 0
+            buf = bytearray()
+            header_end = -1
+            expected_len: Optional[int] = None
+            is_chunked = False
             while True:
                 try:
                     chunk = conn_sock.recv(65536)
                     if not chunk:
                         break
-                    total += len(chunk)
-                    if total > max_bytes + 65536:
+                    buf.extend(chunk)
+                    if len(buf) > max_bytes + 65536:
                         raise RuntimeError(f"Response exceeded size limit ({max_bytes} bytes)")
-                    chunks.append(chunk)
+                    if header_end == -1:
+                        sep = buf.find(b"\r\n\r\n")
+                        if sep != -1:
+                            header_end = sep
+                            head_probe = bytes(buf[:sep]).decode("utf-8", errors="replace")
+                            hdrs_probe = _parse_http_headers(head_probe)
+                            is_chunked = "chunked" in hdrs_probe.get("transfer-encoding", "").lower()
+                            if not is_chunked and "content-length" in hdrs_probe:
+                                try:
+                                    expected_len = int(hdrs_probe["content-length"].strip())
+                                except (TypeError, ValueError):
+                                    expected_len = None
+                    if header_end != -1 and expected_len is not None:
+                        if len(buf) - (header_end + 4) >= expected_len:
+                            break
                 except socket.timeout:
                     break
         finally:
@@ -703,7 +767,7 @@ def direct_https_get_bytes(
             except Exception:
                 pass
 
-        data = b"".join(chunks)
+        data = bytes(buf)
         sep = data.find(b"\r\n\r\n")
         if sep == -1:
             raise RuntimeError(f"Invalid HTTP response from {host}")
@@ -716,7 +780,7 @@ def direct_https_get_bytes(
         hdrs = _parse_http_headers(head_raw)
 
         if status_code in (301, 302, 303, 307, 308) and hdrs.get("location"):
-            current_url = urllib.parse.urljoin(current_url, hdrs["location"])
+            current_url = urllib.parse.urljoin(current_url, hdrs["location"].strip())
             continue
 
         if "chunked" in hdrs.get("transfer-encoding", "").lower():
@@ -751,13 +815,22 @@ def resolve_ac_url(
     raw = str(target_url or "").strip()
     if not raw:
         return ""
+    if raw.startswith("./"):
+        raw = raw[2:]
+    parsed_base = urllib.parse.urlparse(base_url)
+    origin = f"{parsed_base.scheme or 'https'}://{parsed_base.netloc}" if parsed_base.netloc else base_url
     if raw.startswith("//"):
-        base_scheme = urllib.parse.urlparse(base_url).scheme or "https"
+        base_scheme = parsed_base.scheme or "https"
         resolved = f"{base_scheme}:{raw}"
     elif raw.startswith(("http://", "https://")):
         resolved = raw
+    elif raw.startswith("/"):
+        resolved = urllib.parse.urljoin(origin + "/", raw)
+    elif raw.startswith(("_a", "system/", "content/", "common/", "api/")):
+        # Adobe Connect asset paths like '_a12345/p67890/output/...' are always origin-root paths
+        resolved = f"{origin}/{raw}"
     else:
-        resolved = urllib.parse.urljoin(base_url, raw)
+        resolved = urllib.parse.urljoin(base_url if base_url.endswith("/") else base_url + "/", raw)
 
     if isinstance(extra_params, dict) and extra_params:
         parsed = urllib.parse.urlparse(resolved)
@@ -993,13 +1066,17 @@ class AdobeConnectChatWatcher:
         self._pdf_pages: Dict[str, int] = {}          # ctID -> 1-based page
         self._pdf_pod_map: Dict[str, str] = {}        # ctID -> pod_id
         self._pod_base_image: Dict[str, bytes] = {}   # pod_id -> latest base image/pdf PNG for WB overlay
-        self._wb_renderers: Dict[str, Any] = {}       # wb_ctID -> WhiteboardCanvasRenderer
+        self._pod_latest_item: Dict[str, Dict[str, Any]] = {}  # pod_id -> latest emitted base item metadata
+        self._pod_overlay_wb: Dict[str, str] = {}     # pod_id -> overlay wbCTID (if any)
+        self._wb_renderers: Dict[Tuple[str, str], Any] = {}  # (wb_ctID, page_id) -> WhiteboardCanvasRenderer
         self._wb_pages: Dict[str, str] = {}           # wb_ctID -> current page id
         self._wb_meta: Dict[str, Dict[str, Any]] = {} # wb_ctID -> {pod_id, overlay, title}
+        self._wb_render_scheduled: Set[str] = set()   # wb_ctID with pending coalesced render
         self._active_screen_streams: Dict[str, Dict[str, Any]] = {}  # ns_id -> stream info + decoder
         self._pod_screen_ns: Dict[str, str] = {}      # pod_id -> ns_id
         self._seen_file_share_keys: Set[str] = set()
         self._fetched_share_sigs: Set[str] = set()
+        self._missing_ct_logged: Set[str] = set()
         self._next_ns_num: int = 1
         self._share_executor: Optional[ThreadPoolExecutor] = None
         self._session_gen: int = 0
@@ -1378,7 +1455,7 @@ class AdobeConnectChatWatcher:
     ) -> None:
         if not self.receive_voice or not HAS_VOICE_DECODER:
             return
-        sid = str(stream_id or "").strip()
+        sid = _norm_id(stream_id)
         if not sid:
             return
         sdesc = self.stream_list.get(sid)
@@ -1388,8 +1465,8 @@ class AdobeConnectChatWatcher:
         if not stream_name:
             return
         stream_type = str(sdesc.get("streamType") or "").strip()
-        pub_uid = str(uid or sdesc.get("streamPublisherID") or "").strip()
-        if self.my_user_id and pub_uid and pub_uid == str(self.my_user_id):
+        pub_uid = _norm_id(uid) or _norm_id(sdesc.get("streamPublisherID"))
+        if self.my_user_id and pub_uid and pub_uid == _norm_id(self.my_user_id):
             return
         if "screenshare" in stream_name.lower() or stream_type.lower() == "screenshare":
             return
@@ -1452,10 +1529,10 @@ class AdobeConnectChatWatcher:
         for uid, info in list(self.voip_users.items()):
             if not isinstance(info, dict):
                 continue
-            sid = str(info.get("streamId") or "").strip()
-            uname = str(info.get("userName") or self._user_names.get(str(uid)) or "").strip()
+            sid = _norm_id(info.get("streamId"))
+            uname = str(info.get("userName") or self._user_names.get(_norm_id(uid)) or "").strip()
             if sid:
-                self._ensure_audio_stream(ws, sid, uid=str(uid), user_name=uname)
+                self._ensure_audio_stream(ws, sid, uid=_norm_id(uid), user_name=uname)
         # 2. Also subscribe TelephonyAudio / cameraVoip / voip streams directly from streamList
         for sid, sdesc in list(self.stream_list.items()):
             if not isinstance(sdesc, dict):
@@ -1465,13 +1542,13 @@ class AdobeConnectChatWatcher:
             if "screenshare" in sname or stype.lower() == "screenshare":
                 continue
             if stype in ("TelephonyAudio", "cameraVoip", "voip", "audio") or sname.startswith(("cameravoip", "voip", "audio")):
-                pub_uid = str(sdesc.get("streamPublisherID") or "").strip()
-                self._ensure_audio_stream(ws, str(sid), uid=pub_uid)
+                pub_uid = _norm_id(sdesc.get("streamPublisherID"))
+                self._ensure_audio_stream(ws, _norm_id(sid), uid=pub_uid)
         self._emit_voip_roster()
 
     def request_pdf_page(self, ct_id: str, page_1based: int) -> bool:
         """Render and emit a specific 1-based page of an already-loaded shared PDF."""
-        cid = str(ct_id or "").strip()
+        cid = _norm_id(ct_id)
         with self._share_lock:
             renderer = self._pdf_renderers.get(cid)
             pod_id = self._pdf_pod_map.get(cid, "")
@@ -1486,6 +1563,74 @@ class AdobeConnectChatWatcher:
             return True
         return False
 
+    def refresh_shared_content(self) -> bool:
+        """Force re-sync and re-download of all active Share Pods and live screen shares."""
+        ws = self._active_ws
+        if ws is None or self._stop or not self.receive_shared_media or not HAS_SHARE_MEDIA:
+            return False
+        self._fetched_share_sigs.clear()
+        self._missing_ct_logged.clear()
+        synced_any = False
+        for pid, pstate in list(self.share_pod_state.items()):
+            pstate["last_sig"] = ""
+            ct_id = _norm_id(pstate.get("ctID"))
+            if ct_id and ct_id != "0":
+                synced_any = True
+                self._sync_share_pod_content(ws, pid)
+        if self.receive_screen_share:
+            if self._sync_fallback_screen_streams(ws):
+                synced_any = True
+        if not synced_any and self.on_event:
+            pod_cnt = len(self.share_pods)
+            cdb_cnt = len(self.content_db)
+            self._emit("log", {
+                "level": "info",
+                "text": f"بررسی مجدد اشتراک‌گذاری: {pod_cnt} پاد Share و {cdb_cnt} محتوا ثبت شده، محتوای فعالی در حال نمایش نیست.",
+            })
+        return synced_any
+
+    def _has_any_active_share_pod(self) -> bool:
+        for pstate in self.share_pod_state.values():
+            cid = _norm_id(pstate.get("ctID"))
+            if not cid:
+                continue
+            try:
+                if int(float(cid)) > 0:
+                    return True
+            except (TypeError, ValueError):
+                return True
+        return bool(self._active_screen_streams)
+
+    def _sync_fallback_screen_streams(self, ws: websocket.WebSocket) -> bool:
+        """
+        Fallback detector: if public/all/streamList reports an active screenshare stream
+        that isn't already subscribed by any FtContent pod, subscribe to it directly.
+        """
+        if not self.receive_shared_media or not self.receive_screen_share or not HAS_SHARE_MEDIA:
+            return False
+        subscribed_stream_ids = {
+            _norm_id(st.get("stream_id")) for st in self._active_screen_streams.values()
+        }
+        started = False
+        for raw_sid, sdesc in list(self.stream_list.items()):
+            if not isinstance(sdesc, dict):
+                continue
+            sid = _norm_id(raw_sid)
+            if not sid or sid in subscribed_stream_ids:
+                continue
+            stype = str(sdesc.get("streamType") or "").strip().lower()
+            sname = str(sdesc.get("streamName") or "").strip()
+            if stype != "screenshare" and "screenshare" not in sname.lower():
+                continue
+            pub_uid = _norm_id(sdesc.get("streamPublisherID"))
+            if self.my_user_id and pub_uid and pub_uid == _norm_id(self.my_user_id):
+                continue
+            pub_name = self._user_names.get(pub_uid, "") if pub_uid else ""
+            title = f"اشتراک صفحه نمایش {pub_name}".strip() if pub_name else "اشتراک صفحه نمایش استاد"
+            self._start_screen_stream(ws, f"screen_auto_{sid}", f"auto_{sid}", sid, title)
+            started = True
+        return started
+
     def _reset_share_state(self) -> None:
         self._session_gen += 1
         with self._share_lock:
@@ -1499,12 +1644,16 @@ class AdobeConnectChatWatcher:
             self._pdf_pages.clear()
             self._pdf_pod_map.clear()
             self._pod_base_image.clear()
+            self._pod_latest_item.clear()
+            self._pod_overlay_wb.clear()
             self._wb_renderers.clear()
             self._wb_pages.clear()
             self._wb_meta.clear()
+            self._wb_render_scheduled.clear()
             self._pod_screen_ns.clear()
             self._seen_file_share_keys.clear()
             self._fetched_share_sigs.clear()
+            self._missing_ct_logged.clear()
             for r in self._pdf_renderers.values():
                 try:
                     r.close()
@@ -1576,7 +1725,8 @@ class AdobeConnectChatWatcher:
     ) -> None:
         if not self.receive_screen_share or not HAS_SHARE_MEDIA:
             return
-        sdesc = self.stream_list.get(str(stream_id))
+        sid = _norm_id(stream_id)
+        sdesc = self.stream_list.get(sid)
         if not isinstance(sdesc, dict):
             # Stream metadata may arrive slightly after ContentDb_so; _on_stream_list_sync will retry
             return
@@ -1600,7 +1750,7 @@ class AdobeConnectChatWatcher:
             "pod_id": pod_id,
             "pod_name": pod_name,
             "ct_id": ct_id,
-            "stream_id": str(stream_id),
+            "stream_id": sid,
             "stream_name": stream_name,
             "title": title or "اشتراک صفحه نمایش استاد",
             "decoder": FlvVideoStreamDecoder(max_fps=4.0, max_width=1600, jpeg_quality=84),
@@ -1639,11 +1789,23 @@ class AdobeConnectChatWatcher:
         if status.get("code") != "Success" or status.get("description") != "StreamCreated":
             return
 
-        # 1. Check live screen share video stream
+        # 1. Check live screen share video stream (explicitly enable video, disable audio)
         st = self._active_screen_streams.get(ns_id)
         if st and not st.get("created"):
             st["created"] = True
             try:
+                self._ws_send(ws, json.dumps({
+                    "type": "NSFunc",
+                    "method": "receiveVideo",
+                    "nsId": ns_id,
+                    "action": True,
+                }))
+                self._ws_send(ws, json.dumps({
+                    "type": "NSFunc",
+                    "method": "receiveAudio",
+                    "nsId": ns_id,
+                    "action": False,
+                }))
                 self._ws_send(ws, json.dumps({
                     "type": "NSFunc",
                     "method": "play",
@@ -1778,52 +1940,88 @@ class AdobeConnectChatWatcher:
         candidates: List[str] = []
         params_dict = doc.get("parameters") if isinstance(doc.get("parameters"), dict) else {}
         ticket = self.launch_params.get("ticket", "")
+        origin = f"https://{self.host}"
 
-        def _add(u: str, add_params: bool = True) -> None:
+        def _add(u: str, add_params: bool = True, prefer_origin: bool = False) -> None:
             if not u:
                 return
-            full = resolve_ac_url(self._base_url, u, extra_params=params_dict if add_params else None)
+            base = origin + "/" if prefer_origin else self._base_url
+            full = resolve_ac_url(base, u, extra_params=params_dict if add_params else None)
             if full and full not in candidates:
                 candidates.append(full)
 
         the_url = str(doc.get("theUrl") or "").strip()
         dl_url = str(doc.get("downloadUrl") or "").strip()
         out_path = str(doc.get("contentOutputPath") or "").strip()
+        the_name = str(doc.get("theName") or "").strip()
 
-        stripped_dl = ""
+        # Replicate official Adobe Connect HTML5 PDFModel.getPDFURL():
+        #   t = downloadUrl.replace("/system/download?download-url=", "").replace("&name=", "")
+        # where downloadUrl is typically "/system/download?download-url=/_a123/p456/output/&name=file.PDF"
+        # (both download-url AND name are combined to form the direct file URL!).
+        pdf_direct_urls: List[str] = []
         if dl_url:
-            # Official Adobe Connect HTML5 client getPDFURL(): strips '/system/download?download-url=' and '&name='
+            exact_ac = dl_url.replace("/system/download?download-url=", "").replace("&name=", "")
+            if exact_ac and exact_ac != dl_url:
+                pdf_direct_urls.append(exact_ac)
             if "download-url=" in dl_url:
                 try:
-                    qs = urllib.parse.parse_qs(urllib.parse.urlparse(dl_url).query)
-                    inner = (qs.get("download-url") or [""])[0]
+                    qs = urllib.parse.parse_qs(urllib.parse.urlparse(dl_url).query, keep_blank_values=True)
+                    inner = (qs.get("download-url") or [""])[0].strip()
+                    fname = (qs.get("name") or [""])[0].strip()
                     if inner:
-                        stripped_dl = inner
+                        if fname:
+                            if inner.endswith("/"):
+                                joined = inner + fname
+                            elif not inner.lower().endswith(fname.lower()):
+                                joined = inner + "/" + fname
+                            else:
+                                joined = inner
+                            if joined not in pdf_direct_urls:
+                                pdf_direct_urls.append(joined)
+                        if inner not in pdf_direct_urls:
+                            pdf_direct_urls.append(inner)
                 except Exception:
                     pass
-            if not stripped_dl:
-                stripped_dl = dl_url.replace("/system/download?download-url=", "").replace("&name=", "")
+
+        dl_with_ticket = (
+            dl_url + (f"&ticket={ticket}" if ticket and "ticket=" not in dl_url else "")
+            if dl_url
+            else ""
+        )
 
         if is_pdf:
-            if stripped_dl:
-                _add(stripped_dl, add_params=False)
+            for u in pdf_direct_urls:
+                _add(u, add_params=False, prefer_origin=True)
+                if ticket and "ticket=" not in u:
+                    sep = "&" if "?" in u else "?"
+                    _add(f"{u}{sep}ticket={ticket}", add_params=False, prefer_origin=True)
             if out_path:
                 base_out = out_path if out_path.endswith("/") else out_path + "/"
-                _add(base_out + "connect.pdf?pdfhtmlclient=true", add_params=True)
+                _add(base_out + "connect.pdf?pdfhtmlclient=true", add_params=True, prefer_origin=True)
+                if ticket:
+                    _add(base_out + f"connect.pdf?pdfhtmlclient=true&ticket={ticket}", add_params=True, prefer_origin=True)
+                if the_name and is_pdf_filename(the_name):
+                    _add(base_out + the_name, add_params=False, prefer_origin=True)
+            if dl_url:
+                _add(dl_url, add_params=False, prefer_origin=True)
+            if dl_with_ticket:
+                _add(dl_with_ticket, add_params=False, prefer_origin=True)
             if the_url:
                 _add(the_url, add_params=True)
-            if dl_url:
-                _add(dl_url + (f"&ticket={ticket}" if ticket and "ticket=" not in dl_url else ""), add_params=False)
         else:
             if the_url:
                 _add(the_url, add_params=True)
-            if stripped_dl:
-                _add(stripped_dl, add_params=False)
+                _add(the_url, add_params=True, prefer_origin=True)
+            for u in pdf_direct_urls:
+                _add(u, add_params=False, prefer_origin=True)
             if dl_url:
-                _add(dl_url + (f"&ticket={ticket}" if ticket and "ticket=" not in dl_url else ""), add_params=False)
-            if out_path and doc.get("theName"):
+                _add(dl_url, add_params=False, prefer_origin=True)
+            if dl_with_ticket:
+                _add(dl_with_ticket, add_params=False, prefer_origin=True)
+            if out_path and the_name:
                 base_out = out_path if out_path.endswith("/") else out_path + "/"
-                _add(base_out + urllib.parse.quote(str(doc.get("theName"))), add_params=False)
+                _add(base_out + the_name, add_params=False, prefer_origin=True)
 
         return candidates
 
@@ -1833,7 +2031,8 @@ class AdobeConnectChatWatcher:
         expect_pdf: bool = False,
     ) -> Tuple[Optional[bytes], str, str]:
         """Try candidate URLs over DirectNetworkConfig until valid image/PDF bytes arrive."""
-        last_err = ""
+        errors: List[str] = []
+        referer = f"https://{self.host}{self.path}"
         for url in urls:
             if self._stop:
                 return None, "", "stopped"
@@ -1842,23 +2041,53 @@ class AdobeConnectChatWatcher:
                     self.net,
                     url,
                     session_cookie=self.session,
+                    referer=referer,
                     timeout=25.0,
                 )
                 if status != 200 or not body:
-                    last_err = f"HTTP {status}"
+                    errors.append(f"HTTP {status} ({_sanitize_url_for_log(url).split('/')[-1][:28]})")
                     continue
                 if expect_pdf:
                     if is_pdf_bytes(body) or "pdf" in ctype.lower():
                         return body, final_url, ""
-                    last_err = f"not-pdf ({ctype})"
+                    errors.append(f"not-pdf({ctype or 'unknown'},{len(body)}B)")
                     continue
                 ok, norm_bytes, _w, _h, _mime = normalize_image_bytes(body)
                 if ok and norm_bytes:
                     return body, final_url, ""
-                last_err = f"not-image ({ctype}, {len(body)}B)"
+                errors.append(f"not-image({ctype or 'unknown'},{len(body)}B)")
             except Exception as exc:
-                last_err = str(exc)
-        return None, "", last_err or "download-failed"
+                errors.append(str(exc)[:80])
+        summary = " | ".join(errors[:3]) if errors else "download-failed"
+        return None, "", summary
+
+    def _get_wb_renderer(self, wb_id: str, page_id: Optional[str] = None) -> Optional[Any]:
+        wb_norm = _norm_id(wb_id)
+        if not wb_norm or not HAS_SHARE_MEDIA:
+            return None
+        pid = _norm_id(page_id) if page_id is not None else self._wb_pages.get(wb_norm, "1")
+        if not pid:
+            pid = "1"
+        key = (wb_norm, pid)
+        r = self._wb_renderers.get(key)
+        if r is None:
+            r = WhiteboardCanvasRenderer()
+            self._wb_renderers[key] = r
+        return r
+
+    def _composite_pod_overlay_if_any(self, pod_id: str, base_bytes: bytes) -> bytes:
+        """If pod_id has an active overlay whiteboard (wbCTID) with shapes on its current page, draw them onto base_bytes."""
+        wb_id = self._pod_overlay_wb.get(pod_id)
+        if not wb_id:
+            return base_bytes
+        cur_page = self._wb_pages.get(wb_id)
+        if not cur_page:
+            return base_bytes
+        wb_r = self._wb_renderers.get((wb_id, cur_page))
+        if wb_r is None or wb_r.shape_count() == 0:
+            return base_bytes
+        ok, merged, _w, _h = wb_r.render(background_bytes=base_bytes)
+        return merged if (ok and merged) else base_bytes
 
     def _fetch_and_emit_image(
         self,
@@ -1895,6 +2124,7 @@ class AdobeConnectChatWatcher:
             return
         if pod_id in self.share_pods:
             self._pod_base_image[pod_id] = img_bytes
+        display_bytes = self._composite_pod_overlay_if_any(pod_id, img_bytes)
         item_id = f"{kind}_{pod_id}_{ct_id or file_key}_{hashlib.sha1(img_bytes[:4096]).hexdigest()[:10]}"
         payload = {
             "id": item_id,
@@ -1903,14 +2133,16 @@ class AdobeConnectChatWatcher:
             "ct_id": ct_id,
             "kind": kind,
             "title": title or "تصویر اشتراک‌گذاری‌شده",
-            "mime": mime,
-            "image_bytes": img_bytes,
+            "mime": "image/png" if display_bytes is not img_bytes else mime,
+            "image_bytes": display_bytes,
             "width": w,
             "height": h,
             "when_str": datetime.now().strftime("%H:%M:%S"),
             "source_url": final_url,
             "is_live": False,
         }
+        if pod_id in self.share_pods:
+            self._pod_latest_item[pod_id] = dict(payload)
         self._emit("shared_image", payload)
         self._emit("log", {"level": "info", "text": f"🖼 تصویر اشتراکی دریافت شد: «{payload['title']}» ({w}×{h})"})
 
@@ -1945,9 +2177,19 @@ class AdobeConnectChatWatcher:
 
         renderer = PdfSlideRenderer(raw, title=title or "اسلاید / سند PDF")
         if not renderer.available:
+            pdf_err = getattr(renderer, "last_error", "") or "unknown"
             renderer.close()
             if self.on_event:
-                self._emit("log", {"level": "warn", "text": f"سند PDF «{title}» دریافت شد اما رندر صفحه با pypdfium2 ناموفق بود."})
+                self._emit("shared_state", {
+                    "pod_id": pod_id,
+                    "pod_name": pod_name,
+                    "ct_id": ct_id,
+                    "kind": kind,
+                    "status": "error",
+                    "title": title,
+                    "text": f"فایل PDF «{title}» دریافت شد اما رندر صفحه ناموفق بود ({pdf_err}).",
+                })
+                self._emit("log", {"level": "warn", "text": f"سند PDF «{title}» دریافت شد اما رندر صفحه با pypdfium2 ناموفق بود: {pdf_err}"})
             return
 
         with self._share_lock:
@@ -1984,6 +2226,7 @@ class AdobeConnectChatWatcher:
         pod_name = self.share_pods.get(pod_id) or self.file_share_pods.get(pod_id) or f"Share {pod_id}"
         if pod_id in self.share_pods:
             self._pod_base_image[pod_id] = png_bytes
+        display_bytes = self._composite_pod_overlay_if_any(pod_id, png_bytes)
         clamped_page = max(1, min(total_pages, int(page_1based)))
         payload = {
             "id": f"pdf_{pod_id}_{ct_id}_p{clamped_page}",
@@ -1993,7 +2236,7 @@ class AdobeConnectChatWatcher:
             "kind": "pdf",
             "title": renderer.title,
             "mime": "image/png",
-            "image_bytes": png_bytes,
+            "image_bytes": display_bytes,
             "width": w,
             "height": h,
             "when_str": datetime.now().strftime("%H:%M:%S"),
@@ -2002,6 +2245,8 @@ class AdobeConnectChatWatcher:
             "page_count": total_pages,
             "is_live": False,
         }
+        if pod_id in self.share_pods:
+            self._pod_latest_item[pod_id] = dict(payload)
         self._emit("shared_image", payload)
         if from_instructor:
             self._emit("log", {
@@ -2017,12 +2262,13 @@ class AdobeConnectChatWatcher:
         title: str,
         overlay: bool = False,
     ) -> None:
-        if not wb_id or not HAS_SHARE_MEDIA:
+        wb_norm = _norm_id(wb_id)
+        if not wb_norm or wb_norm == "0" or not HAS_SHARE_MEDIA:
             return
-        self._wb_meta[wb_id] = {"pod_id": pod_id, "overlay": overlay, "title": title or "وایت‌بورد کلاس"}
-        if wb_id not in self._wb_renderers:
-            self._wb_renderers[wb_id] = WhiteboardCanvasRenderer()
-        so_name = f"public/all/{wb_id}_WB8"
+        self._wb_meta[wb_norm] = {"pod_id": pod_id, "overlay": overlay, "title": title or "وایت‌بورد کلاس"}
+        if overlay:
+            self._pod_overlay_wb[pod_id] = wb_norm
+        so_name = f"public/all/{wb_norm}_WB8"
         if so_name not in self._subscribed_wb_sos:
             self._subscribed_wb_sos.add(so_name)
             self._ws_send(ws, json.dumps({
@@ -2032,26 +2278,71 @@ class AdobeConnectChatWatcher:
                 "persistence": True,
             }))
 
+    def _schedule_whiteboard_render(self, wb_id: str) -> None:
+        """Coalesce rapid stroke bursts (80ms) without EVER dropping the final stroke."""
+        wb_norm = _norm_id(wb_id)
+        ex = self._share_executor
+        if not wb_norm or ex is None or self._stop:
+            return
+        with self._share_lock:
+            if wb_norm in self._wb_render_scheduled:
+                return
+            self._wb_render_scheduled.add(wb_norm)
+        gen = self._session_gen
+
+        def _run() -> None:
+            time.sleep(0.08)
+            with self._share_lock:
+                self._wb_render_scheduled.discard(wb_norm)
+            if self._stop or gen != self._session_gen:
+                return
+            self._emit_whiteboard_render(wb_norm)
+
+        ex.submit(_run)
+
     def _emit_whiteboard_render(self, wb_id: str) -> None:
-        renderer = self._wb_renderers.get(wb_id)
-        meta = self._wb_meta.get(wb_id) or {}
+        wb_norm = _norm_id(wb_id)
+        page_id = self._wb_pages.get(wb_norm, "1")
+        renderer = self._wb_renderers.get((wb_norm, page_id))
+        meta = self._wb_meta.get(wb_norm) or {}
         if renderer is None:
             return
         pod_id = str(meta.get("pod_id") or "")
         is_overlay = bool(meta.get("overlay"))
         bg = self._pod_base_image.get(pod_id) if is_overlay else None
-        if is_overlay and renderer.shape_count() == 0:
-            return
+        if is_overlay:
+            # Wait until underlying PDF/image is downloaded before emitting an overlay whiteboard
+            if not bg:
+                return
+            if renderer.shape_count() == 0:
+                base_item = self._pod_latest_item.get(pod_id)
+                if isinstance(base_item, dict):
+                    restored = dict(base_item)
+                    restored["image_bytes"] = bg
+                    restored["when_str"] = datetime.now().strftime("%H:%M:%S")
+                    self._emit("shared_image", restored)
+                return
         ok, png_bytes, w, h = renderer.render(background_bytes=bg)
         if not ok or not png_bytes:
             return
+        # For overlay annotations on a PDF/image, preserve the slide's ID & page controls!
+        if is_overlay:
+            base_item = self._pod_latest_item.get(pod_id)
+            if isinstance(base_item, dict):
+                updated = dict(base_item)
+                updated["image_bytes"] = png_bytes
+                updated["mime"] = "image/png"
+                updated["width"] = w
+                updated["height"] = h
+                updated["when_str"] = datetime.now().strftime("%H:%M:%S")
+                self._emit("shared_image", updated)
+                return
         pod_name = self.share_pods.get(pod_id, f"Share {pod_id}")
-        page_id = self._wb_pages.get(wb_id, "1")
         self._emit("shared_image", {
-            "id": f"wb_{pod_id}_{wb_id}_{page_id}",
+            "id": f"wb_{pod_id}_{wb_norm}_{page_id}",
             "pod_id": pod_id,
             "pod_name": pod_name,
-            "ct_id": wb_id,
+            "ct_id": wb_norm,
             "kind": "whiteboard",
             "title": str(meta.get("title") or "وایت‌بورد کلاس"),
             "mime": "image/png",
@@ -2070,8 +2361,7 @@ class AdobeConnectChatWatcher:
         if not pstate:
             return
         pod_name = self.share_pods.get(pod_id, f"Share {pod_id}")
-        ct_raw = pstate.get("ctID")
-        ct_id = str(ct_raw).strip() if ct_raw is not None else ""
+        ct_id = _norm_id(pstate.get("ctID"))
         try:
             ct_num = int(float(ct_id)) if ct_id else 0
         except (TypeError, ValueError):
@@ -2079,32 +2369,52 @@ class AdobeConnectChatWatcher:
 
         if not ct_id or ct_num <= 0:
             self._stop_screen_stream_for_pod(ws, pod_id)
+            self._pod_overlay_wb.pop(pod_id, None)
             if pstate.get("last_sig"):
                 pstate["last_sig"] = ""
-                self._emit("shared_state", {
-                    "pod_id": pod_id,
-                    "pod_name": pod_name,
-                    "ct_id": "",
-                    "kind": "none",
-                    "status": "stopped",
-                    "title": "",
-                    "text": "اشتراک‌گذاری متوقف شد.",
-                })
+                # Only report "stopped" when NO other Share Pod has active content!
+                if not self._has_any_active_share_pod():
+                    self._emit("shared_state", {
+                        "pod_id": pod_id,
+                        "pod_name": pod_name,
+                        "ct_id": "",
+                        "kind": "none",
+                        "status": "stopped",
+                        "title": "",
+                        "text": "اشتراک‌گذاری متوقف شد.",
+                    })
             return
 
         cdesc = self.content_db.get(ct_id)
         if not isinstance(cdesc, dict):
+            if ct_id not in self._missing_ct_logged:
+                self._missing_ct_logged.add(ct_id)
+                self._emit("log", {
+                    "level": "info",
+                    "text": f"پاد «{pod_name}» محتوای ctID={ct_id} را اعلام کرد؛ در انتظار همگام‌سازی ContentDb_so...",
+                })
             return
 
         share_type = str(cdesc.get("shareType") or "").strip().lower()
+        # Infer shareType when omitted/blank on non-standard Adobe Connect descriptors
+        if not share_type:
+            if isinstance(cdesc.get("documentDescriptor"), dict) and cdesc.get("documentDescriptor"):
+                share_type = "document"
+            elif isinstance(cdesc.get("screenDescriptor"), dict) and cdesc.get("screenDescriptor"):
+                share_type = "screen"
+            elif isinstance(cdesc.get("whiteboardDescriptor"), dict) and cdesc.get("whiteboardDescriptor"):
+                share_type = "wb"
+
         # Subscribe to overlay whiteboard annotations if attached (wbCTID)
-        wb_overlay_id = str(cdesc.get("wbCTID") or "").strip()
-        if wb_overlay_id and wb_overlay_id not in ("0", "None", "null"):
+        wb_overlay_id = _norm_id(cdesc.get("wbCTID"))
+        if wb_overlay_id and wb_overlay_id != "0":
             self._subscribe_whiteboard_so(ws, wb_overlay_id, pod_id, "حاشیه‌نویسی روی تصویر", overlay=True)
+        else:
+            self._pod_overlay_wb.pop(pod_id, None)
 
         if share_type == "screen":
             sdesc = cdesc.get("screenDescriptor") if isinstance(cdesc.get("screenDescriptor"), dict) else {}
-            stream_id = str(sdesc.get("streamID") or "").strip()
+            stream_id = _norm_id(sdesc.get("streamID"))
             pstate["last_sig"] = f"screen:{ct_id}:{stream_id}"
             if stream_id:
                 self._start_screen_stream(ws, pod_id, ct_id, stream_id, "اشتراک صفحه نمایش استاد")
@@ -2138,6 +2448,7 @@ class AdobeConnectChatWatcher:
             doc_suffix = str(doc.get("theSuffix") or "").strip().lower()
             the_url = str(doc.get("theUrl") or "").strip()
             dl_url = str(doc.get("downloadUrl") or "").strip()
+            out_path = str(doc.get("contentOutputPath") or "").strip()
 
             is_img = (
                 doc_type == "image"
@@ -2146,15 +2457,14 @@ class AdobeConnectChatWatcher:
                 or (doc_suffix and is_image_filename("x." + doc_suffix.lstrip(".")))
             )
             is_pdf = (
-                doc_type == "pdf2swf"
-                or doc_type == "pdf"
+                doc_type in ("pdf2swf", "pdf", "flashpaper")
                 or is_pdf_filename(doc_name)
                 or is_pdf_filename(the_url)
                 or is_pdf_filename(dl_url)
                 or doc_suffix.lstrip(".") == "pdf"
             )
 
-            sig = f"doc:{ct_id}:{doc_type}:{the_url}:{dl_url}"
+            sig = f"doc:{ct_id}:{doc_type}:{the_url}:{dl_url}:{out_path}"
             if sig in self._fetched_share_sigs and pstate.get("last_sig") == sig:
                 return
             pstate["last_sig"] = sig
@@ -2174,7 +2484,10 @@ class AdobeConnectChatWatcher:
                         "title": doc_name,
                         "text": f"در حال دریافت تصویر «{doc_name}»...",
                     })
+                    self._emit("log", {"level": "info", "text": f"در حال دریافت تصویر اشتراکی «{doc_name}» ({len(urls)} مسیر)..."})
                     ex.submit(self._fetch_and_emit_image, gen, pod_id, ct_id, doc_name, urls, "image")
+                else:
+                    self._emit("log", {"level": "warn", "text": f"آدرس دانلود تصویر «{doc_name}» در ContentDb_so خالی بود."})
             elif is_pdf:
                 pdf_so = f"public/all/{ct_id}_pdfContent8"
                 if pdf_so not in self._subscribed_pdf_sos:
@@ -2197,7 +2510,19 @@ class AdobeConnectChatWatcher:
                         "title": doc_name,
                         "text": f"در حال دریافت فایل PDF «{doc_name}»...",
                     })
+                    self._emit("log", {"level": "info", "text": f"در حال دریافت فایل PDF «{doc_name}» ({len(urls)} مسیر)..."})
                     ex.submit(self._fetch_and_emit_pdf, gen, pod_id, ct_id, doc_name, urls, "pdf")
+                else:
+                    self._emit("shared_state", {
+                        "pod_id": pod_id,
+                        "pod_name": pod_name,
+                        "ct_id": ct_id,
+                        "kind": "pdf",
+                        "status": "error",
+                        "title": doc_name,
+                        "text": f"آدرس دانلود فایل PDF «{doc_name}» یافت نشد.",
+                    })
+                    self._emit("log", {"level": "warn", "text": f"آدرس دانلود PDF «{doc_name}» در ContentDb_so یافت نشد (keys={sorted(doc.keys())})."})
             else:
                 # Slides / PPTX / other non-image content: notify user clearly
                 self._emit("shared_state", {
@@ -2209,6 +2534,9 @@ class AdobeConnectChatWatcher:
                     "title": doc_name,
                     "text": f"محتوای اشتراکی «{doc_name}» ({doc_type or 'document'}) در کلاس فعال است.",
                 })
+                self._emit("log", {"level": "info", "text": f"محتوای اشتراکی غیرتصویری در «{pod_name}»: «{doc_name}» (theType={doc_type or '?'})"})
+        else:
+            self._emit("log", {"level": "info", "text": f"پاد «{pod_name}» محتوای ctID={ct_id} با shareType={share_type or '?'} دارد."})
 
     def _handle_file_share_sync(self, pod_id: str, change_list: List[Dict[str, Any]]) -> None:
         if not self.receive_shared_media or not HAS_SHARE_MEDIA:
@@ -2459,6 +2787,11 @@ class AdobeConnectChatWatcher:
                                     "persistence": False,
                                 }))
                                 if self.receive_shared_media:
+                                    if not HAS_SHARE_MEDIA:
+                                        self._emit("log", {
+                                            "level": "warn",
+                                            "text": f"ماژول نمایش تصاویر کلاس بارگذاری نشد: {_SHARE_MEDIA_IMPORT_ERROR or 'import error'}",
+                                        })
                                     self._ws_send(ws, json.dumps({
                                         "type": "NCFunc",
                                         "method": "createAndConnectSharedObject",
@@ -2588,16 +2921,17 @@ class AdobeConnectChatWatcher:
                             if not isinstance(item, dict):
                                 continue
                             slot, code, val = extract_so_item_value(item)
+                            slot_norm = _norm_id(slot)
                             if code == "clear":
                                 self.content_db.clear()
-                            elif slot and code == "delete":
-                                self.content_db.pop(slot, None)
-                            elif slot and isinstance(val, dict):
-                                self.content_db[slot] = val
-                                updated_ct_ids.add(slot)
+                            elif slot_norm and code == "delete":
+                                self.content_db.pop(slot_norm, None)
+                            elif slot_norm and isinstance(val, dict):
+                                self.content_db[slot_norm] = val
+                                updated_ct_ids.add(slot_norm)
                         if updated_ct_ids:
                             for pid, pstate in list(self.share_pod_state.items()):
-                                active_ct = str(pstate.get("ctID") or "").strip()
+                                active_ct = _norm_id(pstate.get("ctID"))
                                 if active_ct and active_ct in updated_ct_ids:
                                     self._sync_share_pod_content(ws, pid)
 
@@ -2607,26 +2941,31 @@ class AdobeConnectChatWatcher:
                             if not isinstance(item, dict):
                                 continue
                             slot, code, val = extract_so_item_value(item)
+                            slot_norm = _norm_id(slot)
                             if code == "clear":
                                 self.stream_list.clear()
                                 for sid in list(self._stream_audio_ns.keys()):
                                     self._stop_audio_stream(ws, sid)
-                            elif slot and code == "delete":
-                                self.stream_list.pop(slot, None)
-                                self._stop_audio_stream(ws, slot)
+                                for pid in list(self._pod_screen_ns.keys()):
+                                    self._stop_screen_stream_for_pod(ws, pid)
+                            elif slot_norm and code == "delete":
+                                self.stream_list.pop(slot_norm, None)
+                                self._stop_audio_stream(ws, slot_norm)
                                 for pid, ns_id in list(self._pod_screen_ns.items()):
                                     st = self._active_screen_streams.get(ns_id)
-                                    if st and st.get("stream_id") == slot:
+                                    if st and _norm_id(st.get("stream_id")) == slot_norm:
                                         self._stop_screen_stream_for_pod(ws, pid)
-                            elif slot and isinstance(val, dict):
-                                self.stream_list[slot] = val
-                                updated_streams.add(slot)
+                            elif slot_norm and isinstance(val, dict):
+                                self.stream_list[slot_norm] = val
+                                updated_streams.add(slot_norm)
                         if updated_streams:
                             for pid, pstate in list(self.share_pod_state.items()):
-                                active_ct = str(pstate.get("ctID") or "").strip()
+                                active_ct = _norm_id(pstate.get("ctID"))
                                 cdesc = self.content_db.get(active_ct)
                                 if isinstance(cdesc, dict) and str(cdesc.get("shareType") or "").lower() == "screen":
                                     self._sync_share_pod_content(ws, pid)
+                            if self.receive_shared_media and self.receive_screen_share:
+                                self._sync_fallback_screen_streams(ws)
                             if self.receive_voice:
                                 self._sync_all_voice_streams(ws)
 
@@ -2635,19 +2974,20 @@ class AdobeConnectChatWatcher:
                             if not isinstance(item, dict):
                                 continue
                             slot, code, val = extract_so_item_value(item)
+                            slot_norm = _norm_id(slot)
                             if code == "clear":
                                 self.voip_users.clear()
                                 for sid in list(self._stream_audio_ns.keys()):
                                     self._stop_audio_stream(ws, sid)
-                            elif slot and code == "delete":
-                                self.voip_users.pop(slot, None)
-                                self._stop_audio_stream_for_uid(ws, slot)
-                            elif slot and isinstance(val, dict):
-                                self.voip_users[slot] = val
-                                sid = str(val.get("streamId") or "").strip()
-                                uname = str(val.get("userName") or self._user_names.get(slot) or "").strip()
+                            elif slot_norm and code == "delete":
+                                self.voip_users.pop(slot_norm, None)
+                                self._stop_audio_stream_for_uid(ws, slot_norm)
+                            elif slot_norm and isinstance(val, dict):
+                                self.voip_users[slot_norm] = val
+                                sid = _norm_id(val.get("streamId"))
+                                uname = str(val.get("userName") or self._user_names.get(slot_norm) or "").strip()
                                 if sid and self.receive_voice:
-                                    self._ensure_audio_stream(ws, sid, uid=slot, user_name=uname)
+                                    self._ensure_audio_stream(ws, sid, uid=slot_norm, user_name=uname)
                         self._emit_voip_roster()
 
                     elif so_name == "presenters/all/unifiedVoice" and so_method == "onSync":
@@ -2667,7 +3007,7 @@ class AdobeConnectChatWatcher:
                                 pstate["sharerID"] = ""
                                 relevant = True
                             elif slot in ("ctID", "sharerID"):
-                                pstate[slot] = "" if code == "delete" else val
+                                pstate[slot] = "" if code == "delete" else _norm_id(val)
                                 relevant = True
                         if relevant:
                             self._sync_share_pod_content(ws, pod_id)
@@ -2677,7 +3017,7 @@ class AdobeConnectChatWatcher:
                         self._handle_file_share_sync(pod_id, change_list)
 
                     elif so_name.startswith("public/all/") and so_name.endswith("_pdfContent8") and so_method == "onSync":
-                        ct_id = so_name[len("public/all/") : -len("_pdfContent8")]
+                        ct_id = _norm_id(so_name[len("public/all/") : -len("_pdfContent8")])
                         for item in change_list:
                             if not isinstance(item, dict):
                                 continue
@@ -2703,18 +3043,16 @@ class AdobeConnectChatWatcher:
                     elif so_name.startswith("public/all/") and "_WB8" in so_name and so_method == "onSync":
                         rest = so_name[len("public/all/") :]
                         if rest.endswith("_WB8"):
-                            wb_id = rest[: -len("_WB8")]
+                            wb_id = _norm_id(rest[: -len("_WB8")])
                             for item in change_list:
                                 if not isinstance(item, dict):
                                     continue
                                 slot, code, val = extract_so_item_value(item)
                                 if slot == "currentPage" and val is not None and code not in ("delete", "clear"):
-                                    page_id = str(val).strip()
+                                    page_id = _norm_id(val)
                                     if page_id and self._wb_pages.get(wb_id) != page_id:
                                         self._wb_pages[wb_id] = page_id
-                                        r = self._wb_renderers.get(wb_id)
-                                        if r is not None:
-                                            r.clear()
+                                        self._get_wb_renderer(wb_id, page_id)
                                         shapes_so = f"public/all/{wb_id}_WB8_{page_id}"
                                         if shapes_so not in self._subscribed_wb_sos:
                                             self._subscribed_wb_sos.add(shapes_so)
@@ -2724,10 +3062,15 @@ class AdobeConnectChatWatcher:
                                                 "soName": shapes_so,
                                                 "persistence": True,
                                             }))
+                                        else:
+                                            # Returning to an already-subscribed page: immediately re-render its cached shapes!
+                                            self._schedule_whiteboard_render(wb_id)
                         else:
-                            wb_id, _sep, page_id = rest.partition("_WB8_")
-                            if wb_id and self._wb_pages.get(wb_id, page_id) == page_id:
-                                r = self._wb_renderers.get(wb_id)
+                            wb_raw, _sep, page_raw = rest.partition("_WB8_")
+                            wb_id = _norm_id(wb_raw)
+                            page_id = _norm_id(page_raw)
+                            if wb_id and page_id:
+                                r = self._get_wb_renderer(wb_id, page_id)
                                 if r is not None:
                                     wb_changed = False
                                     for item in change_list:
@@ -2745,8 +3088,8 @@ class AdobeConnectChatWatcher:
                                         elif slot and isinstance(val, dict):
                                             r.set_shape(slot, val)
                                             wb_changed = True
-                                    if wb_changed and self._share_executor is not None:
-                                        self._share_executor.submit(self._emit_whiteboard_render, wb_id)
+                                    if wb_changed and self._wb_pages.get(wb_id, page_id) == page_id:
+                                        self._schedule_whiteboard_render(wb_id)
 
                     elif so_name.startswith("public/all/") and so_name.endswith("_message"):
                         pod_id = so_name[len("public/all/") : -len("_message")]

@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import '../../core/utils/persian_utils.dart';
 
 // ---------------------------------------------------------------------------
@@ -684,12 +686,16 @@ class AccountConfig {
 class AppSettings {
   AppSettings({
     this.isDark = true,
-    this.accentTheme = 'yellow', // Default golden yellow matching desktop v0.1.0
+    this.accentTheme = 'yellow', // Default golden yellow matching desktop v0.1.1
     this.fontScale = 1.0,
     this.notificationsEnabled = true,
     this.soundAlert = true,
     this.historyCount = 10,
     this.autoReconnect = true,
+    this.receiveScreenShare = true,
+    this.voiceEnabled = true,
+    this.voiceVolume = 1.0,
+    this.voiceActiveAccountOnly = true,
     this.geminiModel = 'gemini-live-1',
     this.geminiVoice = 'Fola',
     this.geminiThinkingLevel = 'HIGH',
@@ -708,6 +714,10 @@ class AppSettings {
   bool soundAlert;
   int historyCount;
   bool autoReconnect;
+  bool receiveScreenShare;
+  bool voiceEnabled;
+  double voiceVolume;
+  bool voiceActiveAccountOnly;
   String geminiModel;
   String geminiVoice;
   String geminiThinkingLevel;
@@ -724,6 +734,10 @@ class AppSettings {
         'sound_alert': soundAlert,
         'history_count': historyCount,
         'auto_reconnect': autoReconnect,
+        'receive_screen_share': receiveScreenShare,
+        'voice_enabled': voiceEnabled,
+        'voice_volume': voiceVolume,
+        'voice_active_account_only': voiceActiveAccountOnly,
         'gemini_model': geminiModel,
         'gemini_voice': geminiVoice,
         'gemini_thinking_level': geminiThinkingLevel,
@@ -746,6 +760,10 @@ class AppSettings {
       soundAlert: d['sound_alert'] != false,
       historyCount: ((d['history_count'] as num?)?.toInt() ?? 10).clamp(0, 100),
       autoReconnect: d['auto_reconnect'] != false,
+      receiveScreenShare: d['receive_screen_share'] != false,
+      voiceEnabled: d['voice_enabled'] != false,
+      voiceVolume: ((d['voice_volume'] as num?)?.toDouble() ?? 1.0).clamp(0.0, 1.5),
+      voiceActiveAccountOnly: d['voice_active_account_only'] != false,
       geminiModel: (d['gemini_model'] ?? 'gemini-live-1').toString(),
       geminiVoice: (d['gemini_voice'] ?? 'Fola').toString(),
       geminiThinkingLevel: (d['gemini_thinking_level'] ?? 'HIGH').toString().toUpperCase(),
@@ -873,4 +891,137 @@ class SystemLogEntry {
   final String level;
   final String text;
   final String accountLabel;
+}
+
+// ---------------------------------------------------------------------------
+// Shared Class Media (Images, PDF Slides, Whiteboards, Live Screen) & VoIP
+// ---------------------------------------------------------------------------
+
+class SharedClassItem {
+  const SharedClassItem({
+    required this.id,
+    required this.podId,
+    required this.podName,
+    required this.ctId,
+    required this.kind, // 'image' | 'file_image' | 'pdf' | 'whiteboard' | 'screen' | 'screen_snapshot'
+    required this.title,
+    required this.mime,
+    required this.imageBytes,
+    required this.width,
+    required this.height,
+    required this.whenStr,
+    this.sourceUrl = '',
+    this.pageNum = 0,
+    this.pageCount = 0,
+    this.codec = '',
+    this.isLive = false,
+  });
+
+  final String id;
+  final String podId;
+  final String podName;
+  final String ctId;
+  final String kind;
+  final String title;
+  final String mime;
+  final Uint8List imageBytes;
+  final int width;
+  final int height;
+  final String whenStr;
+  final String sourceUrl;
+  final int pageNum;
+  final int pageCount;
+  final String codec;
+  final bool isLive;
+
+  String get kindLabelFa => switch (kind) {
+        'image' => 'تصویر',
+        'file_image' => 'فایل تصویری',
+        'pdf' => 'سند / اسلاید',
+        'screen' => 'صفحه زنده',
+        'screen_snapshot' => 'اسنپ‌شات صفحه',
+        'whiteboard' => 'وایت‌بورد',
+        _ => 'محتوای کلاس',
+      };
+
+  SharedClassItem copyWith({
+    Uint8List? imageBytes,
+    String? mime,
+    int? width,
+    int? height,
+    String? whenStr,
+    int? pageNum,
+    int? pageCount,
+    bool? isLive,
+  }) =>
+      SharedClassItem(
+        id: id,
+        podId: podId,
+        podName: podName,
+        ctId: ctId,
+        kind: kind,
+        title: title,
+        mime: mime ?? this.mime,
+        imageBytes: imageBytes ?? this.imageBytes,
+        width: width ?? this.width,
+        height: height ?? this.height,
+        whenStr: whenStr ?? this.whenStr,
+        sourceUrl: sourceUrl,
+        pageNum: pageNum ?? this.pageNum,
+        pageCount: pageCount ?? this.pageCount,
+        codec: codec,
+        isLive: isLive ?? this.isLive,
+      );
+}
+
+class SharedMediaStatus {
+  const SharedMediaStatus({
+    this.podId = '',
+    this.podName = '',
+    this.ctId = '',
+    this.kind = 'none',
+    this.status = 'idle', // idle | loading | active | error | unsupported | stopped
+    this.title = '',
+    this.text = '',
+  });
+
+  final String podId;
+  final String podName;
+  final String ctId;
+  final String kind;
+  final String status;
+  final String title;
+  final String text;
+}
+
+class VoiceSpeakerInfo {
+  const VoiceSpeakerInfo({
+    required this.key,
+    required this.name,
+    this.uid = '',
+    this.streamId = '',
+    this.isSpeaking = false,
+    this.rms = 0.0,
+  });
+
+  final String key;
+  final String name;
+  final String uid;
+  final String streamId;
+  final bool isSpeaking;
+  final double rms;
+
+  VoiceSpeakerInfo copyWith({
+    String? name,
+    bool? isSpeaking,
+    double? rms,
+  }) =>
+      VoiceSpeakerInfo(
+        key: key,
+        name: name ?? this.name,
+        uid: uid,
+        streamId: streamId,
+        isSpeaking: isSpeaking ?? this.isSpeaking,
+        rms: rms ?? this.rms,
+      );
 }

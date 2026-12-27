@@ -6,8 +6,9 @@ import '../../core/app_controller.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/widgets/glass_widgets.dart';
 
-/// Screen 2: Connection, Background Timer, Auto-Repeat Bot & One-Time Greeting
-/// Redesigned to exact Nano Banana visual clarity with compact inline pill controls.
+/// Screen 3: Connection & Class Control — Obsidian Calm & Solar Gold redesign.
+/// Features borderless header, collapsible manual Session token, restrained soft-crimson
+/// disconnect, hero tabular countdown with gold colons, and grouped slim-switch bot rows.
 class ConnectionScreen extends StatefulWidget {
   const ConnectionScreen({
     super.key,
@@ -30,6 +31,9 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
   final TextEditingController _greetingCtrl = TextEditingController();
   String _boundAccId = '';
   bool _obscureSession = true;
+  bool _showSessionField = false;
+  bool _showRepeatConfig = false;
+  bool _showGreetingEditor = false;
 
   void _syncFields() {
     final rt = widget.controller.activeRuntime;
@@ -38,6 +42,7 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
       _urlCtrl.text = rt.config.roomUrl;
       _sessionCtrl.text = rt.config.sessionOverride;
       _greetingCtrl.text = rt.config.greetingText;
+      _showSessionField = rt.config.sessionOverride.trim().isNotEmpty;
     }
   }
 
@@ -109,39 +114,53 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
     final rt = c.activeRuntime;
     final cfg = rt.config;
     final timerRunning = rt.timerDeadline != null;
-    final displayCountdown = timerRunning
-        ? formatCountdown(rt.timerRemainingSeconds)
-        : formatCountdown(rt.timerHours * 3600 + rt.timerMinutes * 60 + rt.timerSeconds);
+    final totalDisplaySecs = timerRunning
+        ? rt.timerRemainingSeconds
+        : (rt.timerHours * 3600 + rt.timerMinutes * 60 + rt.timerSeconds);
+    final parts = formatCountdown(totalDisplaySecs).split(':');
+    final hh = toPersianDigits(parts.isNotEmpty ? parts[0] : '00');
+    final mm = toPersianDigits(parts.length > 1 ? parts[1] : '00');
+    final ss = toPersianDigits(parts.length > 2 ? parts[2] : '00');
+
+    final transportShort = c.vpnStatus.transport.isNotEmpty
+        ? c.vpnStatus.transport.replaceAll('Wi-Fi', 'Wi-Fi')
+        : 'آنلاین';
 
     return Column(
       children: [
-        // Clean Purpose-Built Header (exact match to Nano Banana Screen 2)
+        // 1. Borderless Header
         Padding(
-          padding: const EdgeInsets.fromLTRB(16, 10, 16, 8),
+          padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
           child: Row(
             children: [
               FrostedIconButton(
                 palette: p,
+                bare: true,
                 icon: Icons.arrow_forward_rounded,
                 tooltip: 'بازگشت به چت',
-                size: 40,
+                size: 38,
                 onTap: widget.onBack,
               ),
-              const SizedBox(width: 10),
-              BrandLogoBadge(palette: p, size: 36),
-              const SizedBox(width: 10),
+              const SizedBox(width: 6),
               Expanded(
                 child: Text(
-                  'اتصال و کنترل هوشمند',
+                  'اتصال و کنترل کلاس',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: TextStyle(color: p.textPrimary, fontSize: 16.5, fontWeight: FontWeight.w800),
+                  style: TextStyle(
+                    color: p.textPrimary,
+                    fontSize: 17,
+                    fontWeight: FontWeight.w800,
+                  ),
                 ),
               ),
+              const SizedBox(width: 8),
               StatusPill(
-                label: cfg.label,
-                color: p.accentSoft,
-                bgColor: p.accentBg,
+                label: '${cfg.label} • $transportShort',
+                color: p.textSecondary,
+                dotColor: rt.isConnected ? p.success : p.accent,
+                bgColor: p.cardBg,
+                borderColor: p.cardBorder,
                 showDot: true,
                 compact: true,
               ),
@@ -151,30 +170,22 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
 
         Expanded(
           child: ListView(
-            padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 28),
             children: [
-              // 1. Room URL & Connect Card
+              // 2. Room URL & Connect Section
               GlassCard(
                 palette: p,
+                padding: const EdgeInsets.all(16),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Row(
-                      children: [
-                        Expanded(
-                          child: Text(
-                            'لینک اتاق ادوبی کانکت',
-                            style: TextStyle(color: p.textPrimary, fontSize: 14.5, fontWeight: FontWeight.w800),
-                          ),
-                        ),
-                        StatusPill(
-                          label: c.vpnStatus.transport.isNotEmpty ? c.vpnStatus.transport : 'شبکه آماده',
-                          color: p.success,
-                          bgColor: p.successBg,
-                          showDot: true,
-                          compact: true,
-                        ),
-                      ],
+                    Text(
+                      'لینک اتاق ادوبی کانکت',
+                      style: TextStyle(
+                        color: p.textPrimary,
+                        fontSize: 14.5,
+                        fontWeight: FontWeight.w800,
+                      ),
                     ),
                     const SizedBox(height: 12),
                     TextField(
@@ -195,7 +206,14 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
                                 padding: const EdgeInsets.symmetric(horizontal: 10),
                                 minimumSize: const Size(0, 34),
                               ),
-                              child: Text('جای‌گذاری', style: TextStyle(color: p.accent, fontSize: 12, fontWeight: FontWeight.w700)),
+                              child: Text(
+                                'جای‌گذاری',
+                                style: TextStyle(
+                                  color: p.accent,
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w800,
+                                ),
+                              ),
                             ),
                             if (_urlCtrl.text.isNotEmpty)
                               TextButton(
@@ -208,30 +226,69 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
                                   padding: const EdgeInsets.symmetric(horizontal: 8),
                                   minimumSize: const Size(0, 34),
                                 ),
-                                child: Text('پاک', style: TextStyle(color: p.textMuted, fontSize: 12)),
+                                child: Text(
+                                  'پاک',
+                                  style: TextStyle(color: p.textMuted, fontSize: 12),
+                                ),
                               ),
                           ],
                         ),
                       ),
                     ),
-                    const SizedBox(height: 10),
-                    TextField(
-                      controller: _sessionCtrl,
-                      textDirection: TextDirection.ltr,
-                      obscureText: _obscureSession,
-                      onChanged: (v) => c.updateAccountRoomConfig(cfg.id, sessionOverride: v),
-                      decoration: InputDecoration(
-                        hintText: 'توکن Session اختیاری (در صورت نبود در لینک)',
-                        suffixIcon: IconButton(
-                          onPressed: () => setState(() => _obscureSession = !_obscureSession),
-                          icon: Icon(
-                            _obscureSession ? Icons.visibility_off_outlined : Icons.visibility_outlined,
-                            size: 20,
-                            color: p.textMuted,
-                          ),
+                    const SizedBox(height: 8),
+
+                    // Collapsible Manual Session Token Row
+                    InkWell(
+                      borderRadius: BorderRadius.circular(8),
+                      onTap: () => setState(() => _showSessionField = !_showSessionField),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 4),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              'توکن Session دستی',
+                              style: TextStyle(
+                                color: p.textSecondary,
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                            const SizedBox(width: 4),
+                            Icon(
+                              _showSessionField
+                                  ? Icons.keyboard_arrow_up_rounded
+                                  : Icons.keyboard_arrow_down_rounded,
+                              size: 18,
+                              color: p.textMuted,
+                            ),
+                          ],
                         ),
                       ),
                     ),
+                    if (_showSessionField) ...[
+                      const SizedBox(height: 8),
+                      TextField(
+                        controller: _sessionCtrl,
+                        textDirection: TextDirection.ltr,
+                        obscureText: _obscureSession,
+                        onChanged: (v) => c.updateAccountRoomConfig(cfg.id, sessionOverride: v),
+                        decoration: InputDecoration(
+                          hintText: 'توکن Session اختیاری (در صورت نبود در لینک)',
+                          suffixIcon: IconButton(
+                            onPressed: () => setState(() => _obscureSession = !_obscureSession),
+                            icon: Icon(
+                              _obscureSession
+                                  ? Icons.visibility_off_outlined
+                                  : Icons.visibility_outlined,
+                              size: 19,
+                              color: p.textMuted,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+
                     const SizedBox(height: 14),
                     PrimaryGlowButton(
                       palette: p,
@@ -239,7 +296,7 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
                           ? 'قطع اتصال کلاس'
                           : 'اتصال به کلاس',
                       icon: (rt.isConnected || rt.isBusyConnecting)
-                          ? Icons.power_off_rounded
+                          ? Icons.link_off_rounded
                           : Icons.power_settings_new_rounded,
                       danger: rt.isConnected || rt.isBusyConnecting,
                       onPressed: _toggleConnect,
@@ -250,10 +307,11 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
 
               const SizedBox(height: 12),
 
-              // 2. Background Auto-Connect Timer Card (exact match to Screen 2)
+              // 3. Hero Background Auto-Connect Timer Section
               GlassCard(
                 palette: p,
                 glow: timerRunning,
+                padding: const EdgeInsets.all(16),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
@@ -261,44 +319,57 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
                       children: [
                         Expanded(
                           child: Text(
-                            'تایمر اتصال خودکار (پس‌زمینه)',
-                            style: TextStyle(color: p.textPrimary, fontSize: 14.5, fontWeight: FontWeight.w800),
+                            'تایمر اتصال خودکار',
+                            style: TextStyle(
+                              color: p.textPrimary,
+                              fontSize: 14.5,
+                              fontWeight: FontWeight.w800,
+                            ),
                           ),
                         ),
-                        if (timerRunning)
-                          StatusPill(
-                            label: 'فعال',
-                            color: p.accentSoft,
-                            bgColor: p.accentBg,
-                            showDot: true,
-                            compact: true,
-                          ),
+                        StatusPill(
+                          label: timerRunning ? 'فعال' : 'پس‌زمینه',
+                          color: timerRunning ? p.accentSoft : p.textMuted,
+                          bgColor: timerRunning ? p.accentBg : p.inputBg,
+                          showDot: timerRunning,
+                          compact: true,
+                        ),
                       ],
                     ),
-                    const SizedBox(height: 14),
+                    const SizedBox(height: 18),
+
+                    // Large Crisp White Tabular Countdown with Solar Gold Colons
                     Center(
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 26, vertical: 10),
-                        decoration: BoxDecoration(
-                          color: p.inputBg,
-                          borderRadius: BorderRadius.circular(999),
-                          border: Border.all(
-                            color: timerRunning ? p.accentBorder : p.inputBorder,
-                          ),
-                        ),
-                        child: Text(
-                          toPersianDigits(displayCountdown.replaceAll(':', ' : ')),
-                          textDirection: TextDirection.ltr,
-                          style: TextStyle(
-                            color: p.accent,
-                            fontSize: 28,
-                            fontWeight: FontWeight.w800,
-                            letterSpacing: 1.5,
+                      child: Directionality(
+                        textDirection: TextDirection.ltr,
+                        child: Text.rich(
+                          TextSpan(
+                            style: TextStyle(
+                              color: p.textPrimary,
+                              fontSize: 32,
+                              fontWeight: FontWeight.w800,
+                              letterSpacing: 1.2,
+                              fontFeatures: const [FontFeature.tabularFigures()],
+                            ),
+                            children: [
+                              TextSpan(text: hh),
+                              TextSpan(
+                                text: ' : ',
+                                style: TextStyle(color: p.accent),
+                              ),
+                              TextSpan(text: mm),
+                              TextSpan(
+                                text: ' : ',
+                                style: TextStyle(color: p.accent),
+                              ),
+                              TextSpan(text: ss),
+                            ],
                           ),
                         ),
                       ),
                     ),
-                    const SizedBox(height: 14),
+                    const SizedBox(height: 18),
+
                     Row(
                       children: [
                         Expanded(
@@ -341,17 +412,12 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
                         ),
                       ],
                     ),
-                    const SizedBox(height: 14),
-                    GlassPillButton(
+                    const SizedBox(height: 16),
+
+                    PrimaryGlowButton(
                       palette: p,
-                      expand: true,
-                      height: 46,
-                      radius: 14,
-                      active: !timerRunning,
-                      color: timerRunning ? p.danger : p.accentSoft,
-                      bgColor: timerRunning ? p.dangerBg : p.accentBg,
-                      borderColor: timerRunning ? p.dangerBorder : p.accentBorder,
-                      label: timerRunning ? 'لغو تایمر خودکار' : 'شروع تایمر خودکار',
+                      danger: timerRunning,
+                      label: timerRunning ? 'لغو تایمر' : 'شروع تایمر',
                       onPressed: () async {
                         if (timerRunning) {
                           await c.cancelTimer(cfg.id);
@@ -359,154 +425,213 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
                           c.updateAccountRoomConfig(cfg.id, roomUrl: _urlCtrl.text.trim());
                           final err = await c.startTimer(cfg.id);
                           if (err != null && context.mounted) {
-                            ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(err)));
+                            ScaffoldMessenger.of(context)
+                                .showSnackBar(SnackBar(content: Text(err)));
                           }
                         }
                       },
                     ),
-                    const SizedBox(height: 6),
-                    Center(
-                      child: Text(
-                        'اجرا در سرویس پس‌زمینه اندروید (حتی با صفحه خاموش)',
-                        style: TextStyle(color: p.textMuted, fontSize: 11),
-                      ),
-                    ),
                   ],
                 ),
               ),
 
               const SizedBox(height: 12),
 
-              // 3. Auto-Repeat Bot Card (sleek tappable 3-pill strip like Screen 2!)
+              // 4. Grouped Bot Controls Card (Auto-Repeat + One-Time Greeting)
               GlassCard(
                 palette: p,
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
+                    // Row 1: Auto-Repeat Bot
                     Row(
                       children: [
                         Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                'ربات تکرار خودکار',
-                                style: TextStyle(color: p.textPrimary, fontSize: 14.5, fontWeight: FontWeight.w800),
-                              ),
-                              Text(
-                                'ارسال خودکار متن پیام تکراری در چت همگانی',
-                                style: TextStyle(color: p.textMuted, fontSize: 11.5),
-                              ),
-                            ],
+                          child: GestureDetector(
+                            behavior: HitTestBehavior.opaque,
+                            onTap: () => setState(() => _showRepeatConfig = !_showRepeatConfig),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Row(
+                                  children: [
+                                    Text(
+                                      'ربات تکرار خودکار',
+                                      style: TextStyle(
+                                        color: p.textPrimary,
+                                        fontSize: 14.5,
+                                        fontWeight: FontWeight.w800,
+                                      ),
+                                    ),
+                                    const SizedBox(width: 4),
+                                    Icon(
+                                      _showRepeatConfig
+                                          ? Icons.keyboard_arrow_up_rounded
+                                          : Icons.keyboard_arrow_down_rounded,
+                                      size: 17,
+                                      color: p.textMuted,
+                                    ),
+                                  ],
+                                ),
+                                const SizedBox(height: 3),
+                                Text(
+                                  '${toPersianDigits(cfg.repeatCount)} تکرار • ${toPersianDigits(cfg.repeatWindow)} ثانیه • ${toPersianDigits(cfg.repeatCooldown)}ث مکث',
+                                  style: TextStyle(color: p.textMuted, fontSize: 12),
+                                ),
+                              ],
+                            ),
                           ),
                         ),
-                        Switch(
+                        const SizedBox(width: 12),
+                        MinimalSwitch(
+                          palette: p,
                           value: cfg.autoRepeat,
-                          onChanged: (v) => c.updateAccountRoomConfig(cfg.id, autoRepeat: v),
+                          onChanged: (v) {
+                            c.updateAccountRoomConfig(cfg.id, autoRepeat: v);
+                            if (v) setState(() => _showRepeatConfig = true);
+                          },
                         ),
                       ],
                     ),
-                    const SizedBox(height: 12),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: GlassPillButton(
-                            palette: p,
-                            radius: 13,
-                            height: 42,
-                            label: '${toPersianDigits(cfg.repeatCount)} تکرار',
-                            onPressed: () => _pickNumber(
-                              title: 'حداقل تعداد تکرار برای ارسال خودکار',
-                              presets: const [2, 3, 4, 5, 6, 8, 10],
-                              current: cfg.repeatCount,
-                              suffix: 'تکرار',
-                              onPick: (v) => c.updateAccountRoomConfig(cfg.id, repeatCount: v),
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: GlassPillButton(
-                            palette: p,
-                            radius: 13,
-                            height: 42,
-                            label: '${toPersianDigits(cfg.repeatWindow)} ثانیه',
-                            onPressed: () => _pickNumber(
-                              title: 'بازه زمانی شمارش تکرارها',
-                              presets: const [15, 30, 45, 60, 90, 120, 180],
-                              current: cfg.repeatWindow,
-                              suffix: 'ثانیه',
-                              onPick: (v) => c.updateAccountRoomConfig(cfg.id, repeatWindow: v),
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: GlassPillButton(
-                            palette: p,
-                            radius: 13,
-                            height: 42,
-                            label: '${toPersianDigits(cfg.repeatCooldown)}ث مکث',
-                            onPressed: () => _pickNumber(
-                              title: 'مدت مکث پس از هر ارسال خودکار',
-                              presets: const [30, 60, 90, 120, 180, 300],
-                              current: cfg.repeatCooldown,
-                              suffix: 'ثانیه مکث',
-                              onPick: (v) => c.updateAccountRoomConfig(cfg.id, repeatCooldown: v),
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 6),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: Text(
-                            'فقط شمارش کاربران مجزا',
-                            style: TextStyle(color: p.textSecondary, fontSize: 12.5, fontWeight: FontWeight.w600),
-                          ),
-                        ),
-                        Switch(
-                          value: cfg.repeatDistinctUsers,
-                          onChanged: (v) => c.updateAccountRoomConfig(cfg.id, repeatDistinctUsers: v),
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
-              ),
 
-              const SizedBox(height: 12),
-
-              // 4. One-Time Greeting Card
-              GlassCard(
-                palette: p,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        Expanded(
-                          child: Text(
-                            'پیام ورود یک‌بار',
-                            style: TextStyle(color: p.textPrimary, fontSize: 14.5, fontWeight: FontWeight.w800),
+                    if (_showRepeatConfig) ...[
+                      const SizedBox(height: 12),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: GlassPillButton(
+                              palette: p,
+                              radius: 12,
+                              height: 38,
+                              label: '${toPersianDigits(cfg.repeatCount)} تکرار',
+                              onPressed: () => _pickNumber(
+                                title: 'حداقل تعداد تکرار برای ارسال خودکار',
+                                presets: const [2, 3, 4, 5, 6, 8, 10],
+                                current: cfg.repeatCount,
+                                suffix: 'تکرار',
+                                onPick: (v) => c.updateAccountRoomConfig(cfg.id, repeatCount: v),
+                              ),
+                            ),
                           ),
-                        ),
-                        Switch(
-                          value: cfg.greetingEnabled,
-                          onChanged: (v) => c.updateAccountRoomConfig(cfg.id, greetingEnabled: v),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 8),
-                    TextField(
-                      controller: _greetingCtrl,
-                      onChanged: (v) => c.updateAccountRoomConfig(cfg.id, greetingText: v),
-                      decoration: const InputDecoration(
-                        hintText: 'سلام خسته نباشید',
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: GlassPillButton(
+                              palette: p,
+                              radius: 12,
+                              height: 38,
+                              label: '${toPersianDigits(cfg.repeatWindow)} ثانیه',
+                              onPressed: () => _pickNumber(
+                                title: 'بازه زمانی شمارش تکرارها',
+                                presets: const [15, 30, 45, 60, 90, 120, 180],
+                                current: cfg.repeatWindow,
+                                suffix: 'ثانیه',
+                                onPick: (v) => c.updateAccountRoomConfig(cfg.id, repeatWindow: v),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: GlassPillButton(
+                              palette: p,
+                              radius: 12,
+                              height: 38,
+                              label: '${toPersianDigits(cfg.repeatCooldown)}ث مکث',
+                              onPressed: () => _pickNumber(
+                                title: 'مدت مکث پس از هر ارسال خودکار',
+                                presets: const [30, 60, 90, 120, 180, 300],
+                                current: cfg.repeatCooldown,
+                                suffix: 'ثانیه مکث',
+                                onPick: (v) =>
+                                    c.updateAccountRoomConfig(cfg.id, repeatCooldown: v),
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
+                      const SizedBox(height: 10),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              'فقط شمارش کاربران مجزا',
+                              style: TextStyle(
+                                color: p.textSecondary,
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                          MinimalSwitch(
+                            palette: p,
+                            value: cfg.repeatDistinctUsers,
+                            onChanged: (v) =>
+                                c.updateAccountRoomConfig(cfg.id, repeatDistinctUsers: v),
+                          ),
+                        ],
+                      ),
+                    ],
+
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 14),
+                      child: Divider(height: 1, color: p.hairline),
                     ),
+
+                    // Row 2: One-Time Greeting
+                    Row(
+                      children: [
+                        Expanded(
+                          child: GestureDetector(
+                            behavior: HitTestBehavior.opaque,
+                            onTap: () =>
+                                setState(() => _showGreetingEditor = !_showGreetingEditor),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  'پیام ورود یک‌بار',
+                                  style: TextStyle(
+                                    color: p.textPrimary,
+                                    fontSize: 14.5,
+                                    fontWeight: FontWeight.w800,
+                                  ),
+                                ),
+                                const SizedBox(height: 3),
+                                Text(
+                                  cfg.greetingText.trim().isNotEmpty
+                                      ? cfg.greetingText.trim()
+                                      : 'سلام خسته نباشید',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(color: p.textMuted, fontSize: 12),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        MinimalSwitch(
+                          palette: p,
+                          value: cfg.greetingEnabled,
+                          onChanged: (v) {
+                            c.updateAccountRoomConfig(cfg.id, greetingEnabled: v);
+                            if (v) setState(() => _showGreetingEditor = true);
+                          },
+                        ),
+                      ],
+                    ),
+
+                    if (_showGreetingEditor || cfg.greetingEnabled) ...[
+                      const SizedBox(height: 10),
+                      TextField(
+                        controller: _greetingCtrl,
+                        onChanged: (v) => c.updateAccountRoomConfig(cfg.id, greetingText: v),
+                        decoration: const InputDecoration(
+                          hintText: 'سلام خسته نباشید',
+                          isDense: true,
+                        ),
+                      ),
+                    ],
                   ],
                 ),
               ),
@@ -534,12 +659,12 @@ class _CompactTimerPill extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Container(
-      height: 42,
+      height: 40,
       padding: const EdgeInsets.symmetric(horizontal: 4),
       decoration: BoxDecoration(
         color: palette.inputBg,
-        borderRadius: BorderRadius.circular(13),
-        border: Border.all(color: palette.inputBorder),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: palette.cardBorder),
       ),
       child: Row(
         children: [
@@ -553,7 +678,7 @@ class _CompactTimerPill extends StatelessWidget {
                   },
             child: Padding(
               padding: const EdgeInsets.all(5),
-              child: Icon(Icons.remove_rounded, size: 15, color: palette.textMuted),
+              child: Icon(Icons.remove_rounded, size: 14, color: palette.textMuted),
             ),
           ),
           Expanded(
@@ -561,7 +686,11 @@ class _CompactTimerPill extends StatelessWidget {
               fit: BoxFit.scaleDown,
               child: Text(
                 valueText,
-                style: TextStyle(color: palette.textPrimary, fontSize: 12, fontWeight: FontWeight.w700),
+                style: TextStyle(
+                  color: palette.textPrimary,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                ),
               ),
             ),
           ),
@@ -575,7 +704,7 @@ class _CompactTimerPill extends StatelessWidget {
                   },
             child: Padding(
               padding: const EdgeInsets.all(5),
-              child: Icon(Icons.add_rounded, size: 15, color: palette.accent),
+              child: Icon(Icons.add_rounded, size: 14, color: palette.textSecondary),
             ),
           ),
         ],

@@ -531,6 +531,7 @@ class ShareViewerTabWidget(QWidget):
     pdf_page_requested = Signal(str, int)               # (ct_id, page_1based)
     screen_share_toggled = Signal(bool)                 # enabled
     snapshot_requested = Signal()                       # save current live screen frame to gallery
+    refresh_requested = Signal()                        # force re-sync/re-fetch active Share Pod
     clear_history_requested = Signal()
 
     def __init__(
@@ -632,6 +633,13 @@ class ShareViewerTabWidget(QWidget):
         r2.addWidget(self._btn_zoom_in)
         r2.addStretch(1)
 
+        self._btn_refresh = QPushButton(" تازه‌سازی")
+        self._btn_refresh.setObjectName("GlassBtn")
+        self._btn_refresh.setFixedHeight(28)
+        self._btn_refresh.setToolTip("بررسی و دریافت مجدد تصویر/PDF فعال کلاس از سرور")
+        self._btn_refresh.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._btn_refresh.clicked.connect(self.refresh_requested.emit)
+
         self._btn_copy = QPushButton(" کپی")
         self._btn_copy.setObjectName("GlassBtn")
         self._btn_copy.setFixedHeight(28)
@@ -658,6 +666,7 @@ class ShareViewerTabWidget(QWidget):
         self._btn_popout.setCursor(Qt.CursorShape.PointingHandCursor)
         self._btn_popout.clicked.connect(self.open_popout)
 
+        r2.addWidget(self._btn_refresh)
         r2.addWidget(self._btn_copy)
         r2.addWidget(self._btn_save)
         r2.addWidget(self._btn_gemini)
@@ -1117,6 +1126,7 @@ class ShareViewerTabWidget(QWidget):
 
     def apply_theme(self) -> None:
         t = self._t()
+        self._btn_refresh.setIcon(self._icon("refresh", t["text_sec"], 14))
         self._btn_copy.setIcon(self._icon("copy", t["text_sec"], 14))
         self._btn_save.setIcon(self._icon("export", t["text_sec"], 14))
         self._btn_gemini.setIcon(self._icon("gemini", t["accent_soft"], 14))

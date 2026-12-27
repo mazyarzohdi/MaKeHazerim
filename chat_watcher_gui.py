@@ -679,6 +679,10 @@ def make_line_icon(name: str, color_hex: str, size: int = 18, stroke: float = 1.
         p.drawLine(QPointF(13.0, 4.4), QPointF(4.6, 4.4))
         p.drawLine(QPointF(4.6, 4.4), QPointF(4.6, 13.4))
         p.drawLine(QPointF(4.6, 13.4), QPointF(6.8, 13.4))
+    elif name == "refresh":
+        p.drawArc(QRectF(4.0, 4.0, 12.0, 12.0), 35 * 16, 290 * 16)
+        p.drawLine(QPointF(14.5, 3.6), QPointF(15.6, 7.2))
+        p.drawLine(QPointF(15.6, 7.2), QPointF(12.0, 6.8))
     elif name == "gear":
         p.drawEllipse(QPointF(10, 10), 2.7, 2.7)
         p.drawEllipse(QPointF(10, 10), 5.6, 5.6)
@@ -1536,6 +1540,11 @@ class WatcherWorker(QObject):
             return False
         return self._watcher.request_pdf_page(ct_id, page_1based)
 
+    def refresh_shared_content(self) -> bool:
+        if self._watcher is None:
+            return False
+        return self._watcher.refresh_shared_content()
+
     def _on_event(self, event_type: str, payload: Dict[str, Any]) -> None:
         self.event_received.emit(self.account_id, self.run_id, event_type, payload)
 
@@ -2241,6 +2250,7 @@ class ChatWatcherWindow(QMainWindow):
         self.share_tab.pdf_page_requested.connect(self._on_share_pdf_page_requested)
         self.share_tab.screen_share_toggled.connect(self._on_share_screen_toggled)
         self.share_tab.snapshot_requested.connect(self._on_share_snapshot_requested)
+        self.share_tab.refresh_requested.connect(self._on_share_refresh_requested)
         self.share_tab.clear_history_requested.connect(self._clear_shared_images)
         self.pages.addWidget(self.share_tab)
         lay.addWidget(self.pages, 1)
@@ -6190,9 +6200,17 @@ class ChatWatcherWindow(QMainWindow):
                 acc.found_share_pods.append(pname)
 
         elif event_type == "shared_state":
-            acc.share_status = dict(payload)
-            if is_active_view and hasattr(self, "share_tab") and not acc.shared_images:
-                self.share_tab.sync_account_state(acc.label, acc.shared_images, acc.active_shared_id, acc.share_status)
+            new_st = str(payload.get("status") or "").strip()
+            # Never let a "stopped" event clobber an active error/loading state when no images exist yet
+            if new_st != "stopped" or not acc.share_status:
+                acc.share_status = dict(payload)
+            elif acc.share_status.get("status") not in ("loading", "error"):
+                acc.share_status = dict(payload)
+            if is_active_view and hasattr(self, "share_tab"):
+                if not acc.shared_images:
+                    self.share_tab.sync_account_state(acc.label, acc.shared_images, acc.active_shared_id, acc.share_status)
+                elif new_st in ("loading", "error") and payload.get("text"):
+                    self.share_tab._meta_lbl.setText(str(payload.get("text") or "")[:90])
 
         elif event_type == "shared_file":
             fname = str(payload.get("name") or "").strip()
@@ -6419,6 +6437,14 @@ class ChatWatcherWindow(QMainWindow):
         acc = self._cur_acc
         if acc.worker is not None:
             acc.worker.request_pdf_page(ct_id, page_1based)
+
+    def _on_share_refresh_requested(self) -> None:
+        acc = self._cur_acc
+        if acc.worker is not None and acc.is_connected:
+            acc.worker.refresh_shared_content()
+            self._append_log("info", f"[{acc.label}] درخواست تازه‌سازی تصاویر/اسلایدهای کلاس ارسال شد.")
+        else:
+            self._append_log("warn", f"[{acc.label}] برای تازه‌سازی تصویر ابتدا باید به کلاس متصل باشید.")
 
     def _on_share_screen_toggled(self, enabled: bool) -> None:
         self.settings["receive_screen_share"] = bool(enabled)

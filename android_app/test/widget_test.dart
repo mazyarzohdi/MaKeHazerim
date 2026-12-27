@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
@@ -11,6 +12,7 @@ import 'package:makehazerim/data/services/adobe_connect_service.dart';
 import 'package:makehazerim/data/services/android_platform_service.dart';
 import 'package:makehazerim/data/services/gemini_live_service.dart';
 import 'package:makehazerim/data/services/quiz_api_service.dart';
+import 'package:makehazerim/data/services/whiteboard_renderer.dart';
 import 'package:makehazerim/domain/models/app_models.dart';
 import 'package:makehazerim/domain/services/auto_repeat_engine.dart';
 import 'package:makehazerim/domain/services/exam_runner_controller.dart';
@@ -33,6 +35,21 @@ Future<void> _loadRealFonts() async {
     }
   }
   await loader.load();
+
+  const iconCandidates = [
+    r'C:\src\flutter\bin\cache\artifacts\material_fonts\MaterialIcons-Regular.otf',
+    r'C:\flutter\bin\cache\artifacts\material_fonts\MaterialIcons-Regular.otf',
+  ];
+  for (final p in iconCandidates) {
+    final f = File(p);
+    if (f.existsSync()) {
+      final iconLoader = FontLoader('MaterialIcons');
+      final bytes = await f.readAsBytes();
+      iconLoader.addFont(Future<ByteData>.value(ByteData.sublistView(bytes)));
+      await iconLoader.load();
+      break;
+    }
+  }
 }
 
 void main() {
@@ -81,6 +98,90 @@ void main() {
       expect(det.record(podId: '1', rawText: 'سلام', senderKey: 'u1', nowSeconds: 120), isNull);
       expect(det.record(podId: '1', rawText: 'سلام', senderKey: 'u2', nowSeconds: 121), isNull);
       expect(det.record(podId: '1', rawText: 'سلام', senderKey: 'u3', nowSeconds: 122), isNull);
+    });
+
+    test('Share Pod protocol helpers normalize AMF0 floats, Persian PDF URLs, WB8 & binary packets', () async {
+      // AMF0 float IDs
+      expect(normalizeAcId(15.0), '15');
+      expect(normalizeAcId('15.0'), '15');
+      expect(normalizeAcId(0.0), '0');
+      expect(normalizeAcId(null), '');
+      expect(extractPdfPageFromMemento('|tPgNum-14|zoom-100'), 15);
+
+      // Exact Screenshot 1 PDF downloadUrl reconstruction + percent-encoding
+      const pdfName = 'فصل4 _ هالیدی _ ویرایش 10 _ حرکت دو و سه بعدی.PDF';
+      final urls = buildAcDocumentCandidateUrls(
+        host: 'vadavc10.ec.iau.ir',
+        baseUrl: 'https://vadavc10.ec.iau.ir/r3555/',
+        ticket: 'tkt_test',
+        doc: {
+          'theType': 'pdf2swf',
+          'theName': pdfName,
+          'contentOutputPath': '/_a123/p456/output/',
+          'downloadUrl': '/system/download?download-url=/_a123/p456/output/&name=$pdfName',
+          'theUrl': '/_a123/p456/output/slides.swf',
+        },
+        isPdf: true,
+      );
+      expect(urls, isNotEmpty);
+      expect(urls.first, startsWith('https://vadavc10.ec.iau.ir/_a123/p456/output/'));
+      expect(urls.first.contains(' '), isFalse);
+      expect(urls.first, contains('%D9%81%D8%B5%D9%844%20'));
+
+      // Binary NetStream packet parser (audio pkt=3 & video pkt=4)
+      final nsBytes = 'nsID_7'.codeUnits;
+      final pkt = Uint8List(9 + nsBytes.length + 4);
+      pkt[0] = nsPktAudio;
+      final bd = ByteData.sublistView(pkt);
+      bd.setInt32(1, 1234, Endian.big);
+      bd.setInt32(5, nsBytes.length, Endian.big);
+      pkt.setRange(9, 9 + nsBytes.length, nsBytes);
+      pkt.setRange(9 + nsBytes.length, pkt.length, const [0x42, 1, 2, 3]);
+      final parsed = parseWsBinaryNsPacket(pkt);
+      expect(parsed, isNotNull);
+      expect(parsed!.pktType, nsPktAudio);
+      expect(parsed.nsId, 'nsID_7');
+      expect(parsed.payload.length, 4);
+
+      // WB8 normalized [0..1] pts & arrow rendering to real PNG bytes
+      final wb = WhiteboardCanvasRenderer(defaultWidth: 320, defaultHeight: 240);
+      wb.setShape('s1', {
+        'type': 'pen',
+        'x': 100,
+        'y': 100,
+        'width': 400,
+        'height': 200,
+        'strokeCol': 0xFF0000,
+        'strokeWeight': 5,
+        'alpha': 1.0,
+        'pts': [
+          {'x': 0.0, 'y': 0.5},
+          {'x': 0.5, 'y': 0.2},
+          {'x': 1.0, 'y': 0.8},
+        ],
+      });
+      wb.setShape('s2', {
+        'type': 'line',
+        'x': 200,
+        'y': 120,
+        'width': 200,
+        'height': 100,
+        'basePercentX': 0.0,
+        'basePercentY': 0.5,
+        'headPercentX': 1.0,
+        'headPercentY': 0.5,
+        'arrows': 'arrow_head',
+        'strokeCol': 0x00CC00,
+        'strokeWeight': 4,
+      });
+      final rendered = await wb.render();
+      expect(rendered.ok, isTrue);
+      expect(detectImageMime(rendered.bytes), 'image/png');
+      expect(rendered.width, 320);
+      expect(rendered.height, 240);
+
+      // Default auto-repeat must be OFF
+      expect(AccountConfig(id: 'x', label: 'test').autoRepeat, isFalse);
     });
   });
 
@@ -257,7 +358,152 @@ void main() {
         });
       }
 
-      for (var tab = 0; tab <= 6; tab++) {
+      // Seed realistic shared PDF slide + live speaker so ClassMediaScreen & ChatClassMediaStrip are verified too
+      final wbSeed = WhiteboardCanvasRenderer(defaultWidth: 320, defaultHeight: 200);
+      wbSeed.setShape('s1', {
+        'type': 'pen',
+        'x': 80,
+        'y': 80,
+        'width': 400,
+        'height': 180,
+        'strokeCol': 0xFF2222,
+        'strokeWeight': 5,
+        'pts': [
+          {'x': 0.0, 'y': 0.5},
+          {'x': 1.0, 'y': 0.5},
+        ],
+      });
+      final demoPng = await tester.runAsync(() => wbSeed.render());
+      rt.sharedImages.add(SharedClassItem(
+        id: 'pdf_5_15_p15',
+        podId: '5',
+        podName: 'Share 1',
+        ctId: '15',
+        kind: 'pdf',
+        title: 'فصل4 _ هالیدی _ ویرایش 10 _ حرکت دو و سه بعدی.PDF',
+        mime: 'image/png',
+        imageBytes: demoPng!.bytes,
+        width: demoPng.width,
+        height: demoPng.height,
+        whenStr: '08:30:00',
+        pageNum: 15,
+        pageCount: 16,
+      ));
+      rt.activeSharedId = 'pdf_5_15_p15';
+      rt.voiceSpeakers.add(const VoiceSpeakerInfo(
+        key: 'uid_1',
+        uid: '1',
+        name: 'دکتر مجتبی بابایی',
+        isSpeaking: true,
+        rms: 0.65,
+      ));
+
+      // Capture logged-out Live Chat first so top-left Vadana login button is verified visually
+      ctrl.selectTab(0);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('vadana_top_login_button')), findsOneWidget);
+      await captureIfEnabled('flutter_tab_0_logged_out');
+
+      // Seed Vadana login & schedule/reports/gemini demo data for full visual verification
+      rt.config.termUrl = 'https://vadana01.ec.iau.ir/p/4042';
+      rt.config.studentId = '401000000';
+      rt.config.studentName = 'دانشجوی نمونه';
+      rt.config.automationEnabled = true;
+      rt.config.cachedCourses.addAll([
+        CourseInfo(
+          courseId: 'c1',
+          title: 'فیزیک پیش‌دانشگاهی (3555)',
+          url: 'https://vadana01.ec.iau.ir/course/view.php?id=1',
+          slots: const [ClassSlot(weekday: 0, startHour: 10, startMin: 0, endHour: 12, endMin: 0)],
+        ),
+        CourseInfo(
+          courseId: 'c2',
+          title: 'ریاضی عمومی ۱',
+          url: 'https://vadana01.ec.iau.ir/course/view.php?id=2',
+          slots: const [ClassSlot(weekday: 2, startHour: 14, startMin: 0, endHour: 16, endMin: 0)],
+        ),
+      ]);
+      ctrl.geminiState = 'connected';
+      ctrl.geminiStatusText = 'متصل';
+      ctrl.audioLevel = 0.55;
+      ctrl.geminiFeed.addAll(const [
+        GeminiFeedEntry(
+          id: 'g1',
+          role: 'user',
+          text: 'اسلاید الان استاد درباره چیه؟ خلاصه بگو',
+          timeStr: '10:16:00',
+        ),
+        GeminiFeedEntry(
+          id: 'g2',
+          role: 'model',
+          text: 'استاد در صفحه ۱۵ فصل چهارم هالیدی، «سرعت لحظه‌ای» را توضیح می‌دهد: بردار سرعت لحظه‌ای همواره مماس بر مسیر حرکت است.',
+          timeStr: '10:16:12',
+        ),
+      ]);
+      ctrl.reportsRepo.sessions.addAll([
+        BotReportSession(
+          id: 'r1',
+          accountId: rt.config.id,
+          accountLabel: rt.config.label,
+          roomTitle: 'فیزیک پیش‌دانشگاهی (3555)',
+          courseTitle: 'فیزیک پیش‌دانشگاهی (3555)',
+          displayTitle: 'فیزیک پیش‌دانشگاهی (3555)',
+          entryMode: 'auto',
+          host: 'vadavc10.ec.iau.ir',
+          adapter: 'Wi-Fi',
+          localIp: '192.168.1.5',
+          userName: 'دانشجوی نمونه',
+          status: 'completed',
+          jalaliFull: 'یکشنبه ۶ دی ۱۴۰۵',
+          jalaliNum: '1405/10/06',
+          joinIso: '2026-12-27T10:00:00',
+          joinTime: '10:00:00',
+          leaveTime: '11:45:00',
+          joinEpochSec: 1000,
+          durationSecs: 6300,
+          sentMessages: [
+            const BotSentMessage(
+              kind: 'greeting',
+              text: 'سلام استاد',
+              podName: 'Chat',
+              repeatCount: 0,
+              time: '10:01',
+              iso: '2026-12-27T10:01:00',
+            ),
+            const BotSentMessage(
+              kind: 'auto_repeat',
+              text: 'حاضرم',
+              podName: 'Chat',
+              repeatCount: 3,
+              time: '10:20',
+              iso: '2026-12-27T10:20:00',
+            ),
+          ],
+        ),
+        BotReportSession(
+          id: 'r2',
+          accountId: rt.config.id,
+          accountLabel: rt.config.label,
+          roomTitle: 'زبان انگلیسی عمومی',
+          courseTitle: 'زبان انگلیسی عمومی',
+          displayTitle: 'زبان انگلیسی عمومی',
+          entryMode: 'manual',
+          host: 'vadavc10.ec.iau.ir',
+          adapter: 'Wi-Fi',
+          localIp: '192.168.1.5',
+          userName: 'دانشجوی نمونه',
+          status: 'completed',
+          jalaliFull: 'چهارشنبه ۲ دی ۱۴۰۵',
+          jalaliNum: '1405/10/02',
+          joinIso: '2026-12-23T08:30:00',
+          joinTime: '08:30:00',
+          leaveTime: '10:00:00',
+          joinEpochSec: 2000,
+          durationSecs: 5400,
+        ),
+      ]);
+
+      for (var tab = 0; tab <= 7; tab++) {
         ctrl.selectTab(tab);
         await tester.pumpAndSettle();
         final err = tester.takeException();
@@ -296,6 +542,55 @@ void main() {
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull, reason: 'Active exam overflow/error');
       await captureIfEnabled('flutter_active_exam');
+
+      ctrl.dispose();
+    });
+
+    testWidgets('Shows top-left Vadana login button ONLY when no account is logged in', (tester) async {
+      tester.view.physicalSize = const Size(393, 852);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+
+      final ctrl = AppController();
+      await tester.runAsync(() => ctrl.init(skipNetworkSync: true, startTicker: false));
+
+      await tester.pumpWidget(MaKeHazerimApp(controller: ctrl));
+      await tester.pumpAndSettle();
+
+      // Logged out across all accounts -> button MUST appear on all 5 primary screens
+      expect(ctrl.hasAnyVadanaLogin, isFalse);
+      for (final tab in const [0, 2, 3, 4, 6]) {
+        ctrl.selectTab(tab);
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const Key('vadana_top_login_button')),
+          findsOneWidget,
+          reason: 'Expected top-left Vadana login button on tab $tab when logged out',
+        );
+      }
+
+      // Tapping the button jumps straight to Automation -> ورود وادانا (sub-tab 2)
+      ctrl.selectTab(0);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('vadana_top_login_button')));
+      await tester.pumpAndSettle();
+      expect(ctrl.currentTabIndex, 2);
+      expect(ctrl.automationSubTab, 2);
+      expect(find.byKey(const Key('vadana_top_login_button')), findsNothing);
+
+      // Once any account has a Vadana login, the button hides across ALL screens
+      ctrl.activeRuntime.config.termUrl = 'https://vadana01.ec.iau.ir/p/4042';
+      ctrl.activeRuntime.config.studentId = '401000000';
+      ctrl.activeRuntime.config.studentName = 'دانشجو';
+      for (final tab in const [0, 2, 3, 4, 6]) {
+        ctrl.selectTab(tab);
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const Key('vadana_top_login_button')),
+          findsNothing,
+          reason: 'Expected top-left Vadana login button hidden on tab $tab once logged in',
+        );
+      }
 
       ctrl.dispose();
     });

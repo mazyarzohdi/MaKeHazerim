@@ -5,6 +5,7 @@ import 'core/app_controller.dart';
 import 'core/theme/app_theme.dart';
 import 'core/widgets/glass_widgets.dart';
 import 'features/automation/automation_screen.dart';
+import 'features/class_media/class_media_screen.dart';
 import 'features/connection/connection_screen.dart';
 import 'features/gemini_live/gemini_live_screen.dart';
 import 'features/live_chat/live_chat_screen.dart';
@@ -109,7 +110,7 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
           canPop: c.currentTabIndex == 0,
           onPopInvokedWithResult: (didPop, _) {
             if (didPop) return;
-            if (c.currentTabIndex == 1) {
+            if (c.currentTabIndex == 1 || c.currentTabIndex == 7) {
               c.selectTab(0);
             } else if (c.currentTabIndex == 5) {
               c.selectTab(6);
@@ -160,6 +161,7 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
               palette: p,
               onOpenGeminiQuick: () => _openGeminiMiniSheet(p),
               onOpenConnection: () => c.selectTab(1),
+              onOpenClassMedia: () => c.selectTab(7),
             ),
           1 => ConnectionScreen(
               controller: c,
@@ -185,6 +187,11 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
               palette: p,
               onBack: () => c.selectTab(6),
             ),
+          7 => ClassMediaScreen(
+              controller: c,
+              palette: p,
+              onBack: () => c.selectTab(0),
+            ),
           _ => SettingsScreen(
               controller: c,
               palette: p,
@@ -195,12 +202,11 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
     );
   }
 
-  /// Sleek frosted glass 5-tab bottom bar matching our Nano Banana mockups:
-  /// Glowing rounded golden pill halo behind active icon, crisp short Persian labels,
-  /// zero clunky Material 3 default bubbles.
+  /// Minimalist matte obsidian 5-tab bottom bar matching all 9 approved redesigns:
+  /// Clean hairline top border, solar gold active icon + label + tiny 4px gold dot underneath.
   Widget _buildCustomBottomBar(AppController c, AppPalette p) {
     final activeIdx = switch (c.currentTabIndex) {
-      0 || 1 => 0,
+      0 || 1 || 7 => 0,
       2 => 1,
       3 => 2,
       4 => 3,
@@ -212,7 +218,7 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
         icon: Icons.chat_bubble_outline_rounded,
         activeIcon: Icons.chat_bubble_rounded,
         label: 'چت',
-        badge: c.runtimes.values.fold<int>(0, (sum, r) => sum + r.unreadCount),
+        badge: c.runtimes.values.fold<int>(0, (sum, r) => sum + r.unreadCount + r.unreadSharedCount),
       ),
       (
         icon: Icons.ondemand_video_outlined,
@@ -243,12 +249,12 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
     return Container(
       decoration: BoxDecoration(
         color: p.navBg,
-        border: Border(top: BorderSide(color: p.cardBorder)),
+        border: Border(top: BorderSide(color: p.hairline)),
       ),
       child: SafeArea(
         top: false,
         child: SizedBox(
-          height: 64,
+          height: 66,
           child: Row(
             children: List.generate(items.length, (i) {
               final item = items[i];
@@ -265,56 +271,45 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
                       Stack(
                         clipBehavior: Clip.none,
                         children: [
-                          AnimatedContainer(
-                            duration: const Duration(milliseconds: 200),
-                            curve: Curves.easeOutCubic,
-                            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 5),
-                            decoration: BoxDecoration(
-                              color: sel ? p.accentBg : Colors.transparent,
-                              borderRadius: BorderRadius.circular(999),
-                              border: sel
-                                  ? Border.all(color: p.accentBorder.withValues(alpha: 0.7))
-                                  : null,
-                              boxShadow: sel
-                                  ? [
-                                      BoxShadow(
-                                        color: p.accentGlow,
-                                        blurRadius: 14,
-                                        spreadRadius: -2,
-                                      ),
-                                    ]
-                                  : null,
-                            ),
-                            child: Icon(
-                              sel ? item.activeIcon : item.icon,
-                              size: 22,
-                              color: sel ? p.accent : p.textMuted,
-                            ),
+                          Icon(
+                            sel ? item.activeIcon : item.icon,
+                            size: 22,
+                            color: sel ? p.accent : p.textMuted,
                           ),
                           if (item.badge > 0)
                             Positioned(
-                              top: 0,
-                              left: 8,
+                              top: -2,
+                              left: -4,
                               child: Container(
-                                width: 8,
-                                height: 8,
+                                width: 7,
+                                height: 7,
                                 decoration: BoxDecoration(
-                                  color: i == 4 ? p.warn : p.danger,
+                                  color: i == 4 ? p.warn : p.accent,
                                   shape: BoxShape.circle,
                                 ),
                               ),
                             ),
                         ],
                       ),
-                      const SizedBox(height: 3),
+                      const SizedBox(height: 4),
                       Text(
                         item.label,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
                           color: sel ? p.accent : p.textMuted,
-                          fontSize: 11,
+                          fontSize: 10.5,
                           fontWeight: sel ? FontWeight.w800 : FontWeight.w600,
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      AnimatedContainer(
+                        duration: const Duration(milliseconds: 180),
+                        width: sel ? 4 : 0,
+                        height: sel ? 4 : 0,
+                        decoration: BoxDecoration(
+                          color: p.accent,
+                          shape: BoxShape.circle,
                         ),
                       ),
                     ],
@@ -354,6 +349,7 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
         NavigationRailDestination(icon: Icon(Icons.auto_awesome_rounded), label: Text('جمنای')),
         NavigationRailDestination(icon: Icon(Icons.analytics_rounded), label: Text('گزارشات')),
         NavigationRailDestination(icon: Icon(Icons.settings_rounded), label: Text('تنظیمات')),
+        NavigationRailDestination(icon: Icon(Icons.photo_library_rounded), label: Text('تصاویر')),
       ],
     );
   }

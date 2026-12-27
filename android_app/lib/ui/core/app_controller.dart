@@ -37,6 +37,26 @@ class AccountRuntime {
   String activeAutoCourseId = '';
   DateTime? activeAutoEndDt;
 
+  // Shared Class Media (PDF slides, images, whiteboards, live screen) & VoIP voice
+  final List<SharedClassItem> sharedImages = <SharedClassItem>[];
+  String activeSharedId = '';
+  int unreadSharedCount = 0;
+  SharedMediaStatus shareStatus = const SharedMediaStatus();
+  final List<VoiceSpeakerInfo> voiceSpeakers = <VoiceSpeakerInfo>[];
+
+  SharedClassItem? get activeSharedItem {
+    if (sharedImages.isEmpty) return null;
+    if (activeSharedId.isNotEmpty) {
+      for (final it in sharedImages) {
+        if (it.id == activeSharedId) return it;
+      }
+    }
+    return sharedImages.last;
+  }
+
+  List<VoiceSpeakerInfo> get speakingNow =>
+      voiceSpeakers.where((s) => s.isSpeaking).toList();
+
   // Auto-connect countdown timer
   DateTime? timerDeadline;
   int timerHours = 0;
@@ -60,6 +80,13 @@ class AccountRuntime {
 
   bool get isConnected => connState == 'connected';
   bool get isBusyConnecting => connState == 'connecting' || connState == 'reconnecting';
+  bool get isVadanaLoggedIn =>
+      vadanaClient != null ||
+      (config.studentId.trim().isNotEmpty &&
+          config.termUrl.trim().isNotEmpty &&
+          (cachedPassword.isNotEmpty ||
+              config.studentName.trim().isNotEmpty ||
+              config.cachedCourses.isNotEmpty));
 }
 
 /// Master application ViewModel coordinating:
@@ -102,8 +129,10 @@ class AppController extends ChangeNotifier {
   final Map<String, AccountRuntime> runtimes = <String, AccountRuntime>{};
   final List<SystemLogEntry> logs = <SystemLogEntry>[];
 
-  // Navigation: 0=چت, 1=اتصال, 2=اتوماسیون, 3=آزمون‌ها, 4=جمنای, 5=گزارشات, 6=تنظیمات
+  // Navigation: 0=چت, 1=اتصال, 2=اتوماسیون, 3=آزمون‌ها, 4=جمنای, 5=گزارشات, 6=تنظیمات, 7=تصاویر
   int currentTabIndex = 0;
+  // Automation sub-tab: 0=برنامه, 1=اکانت‌ها, 2=وادانا, 3=لاگ
+  int automationSubTab = 0;
 
   // Live chat UI filters
   String chatFilter = 'all'; // all|public|private|presenters|hosts
@@ -138,6 +167,7 @@ class AppController extends ChangeNotifier {
   bool get anyAccountConnected => runtimes.values.any((r) => r.isConnected || r.isBusyConnecting);
   bool get anyTimerActive => runtimes.values.any((r) => r.timerDeadline != null);
   bool get anyAutomationEnabled => runtimes.values.any((r) => r.config.automationEnabled);
+  bool get hasAnyVadanaLogin => runtimes.values.any((r) => r.isVadanaLoggedIn);
 
   Future<void> init({bool skipNetworkSync = false, bool startTicker = true}) async {
     if (initialized) return;
@@ -165,10 +195,27 @@ class AppController extends ChangeNotifier {
 
     await refreshPermissionsAndVpn();
 
+    await platform.configureClassVoice(
+      muted: !settings.voiceEnabled,
+      volume: settings.voiceVolume,
+      activeAccountId: settings.activeAccountId,
+      activeAccountOnly: settings.voiceActiveAccountOnly,
+    );
+
     _nativeEventSub = platform.nativeEvents.listen((ev) {
-      if (ev['event'] == 'exact_alarm_fired') {
+      final evName = ev['event']?.toString() ?? '';
+      if (evName == 'exact_alarm_fired') {
         addLog('info', '⏰ آلارم دقیق اندروید فعال شد: ${ev['title'] ?? ''}');
         _tickSecond();
+      } else if (evName == 'class_voice_speakers') {
+        final aid = (ev['accountId'] ?? '').toString();
+        final rt = runtimes[aid];
+        if (rt != null) {
+          final rawList = ev['speakers'];
+          if (rawList is List) {
+            _mergeLiveVoiceActivity(rt, rawList);
+          }
+        }
       }
     });
 
@@ -190,14 +237,30 @@ class AppController extends ChangeNotifier {
   // ---------------------------------------------------------------------------
 
   void selectTab(int index) {
-    if (index < 0 || index > 6) return;
+    if (index < 0 || index > 7) return;
     currentTabIndex = index;
     if (index == 0) {
       activeRuntime.unreadCount = 0;
+    } else if (index == 7) {
+      activeRuntime.unreadSharedCount = 0;
     }
     if (index == 6 || index == 4) {
       unawaited(refreshPermissionsAndVpn());
     }
+    notifyListeners();
+  }
+
+  void setAutomationSubTab(int index) {
+    if (index < 0 || index > 3) return;
+    if (automationSubTab == index) return;
+    automationSubTab = index;
+    notifyListeners();
+  }
+
+  /// Navigates directly to the Vadana login view (Automation tab -> ورود وادانا).
+  void openVadanaLogin() {
+    automationSubTab = 2;
+    currentTabIndex = 2;
     notifyListeners();
   }
 
@@ -333,7 +396,11 @@ class AppController extends ChangeNotifier {
     if (!runtimes.containsKey(accountId)) return;
     settings.activeAccountId = accountId;
     activeRuntime.unreadCount = 0;
+    if (currentTabIndex == 7) {
+      activeRuntime.unreadSharedCount = 0;
+    }
     examController.setActiveAccount(activeRuntime.config.id, activeRuntime.config.label);
+    unawaited(platform.configureClassVoice(activeAccountId: accountId));
     settingsRepo.save(settings);
     notifyListeners();
   }
@@ -485,9 +552,11 @@ class AppController extends ChangeNotifier {
     rt.activeReportSessionId = reportSession.id;
 
     final watcher = AdobeConnectWatcher(
+      accountId: accountId,
       host: parsed.host,
       path: parsed.path,
       session: parsed.session,
+      platform: platform,
       historyCount: settings.historyCount,
       autoReconnect: settings.autoReconnect,
       autoRepeat: rt.config.autoRepeat,
@@ -498,8 +567,13 @@ class AppController extends ChangeNotifier {
       greetingEnabled: rt.config.greetingEnabled,
       greetingText: rt.config.greetingText,
       greetingAlreadySent: alreadyGreeted,
+      receiveSharedMedia: true,
+      receiveScreenShare: settings.receiveScreenShare,
+      receiveVoice: settings.voiceEnabled,
       onEvent: (ev, payload) => _onAdobeEvent(accountId, ev, payload),
     );
+    rt.shareStatus = const SharedMediaStatus();
+    rt.voiceSpeakers.clear();
     rt.watcher = watcher;
     rt.connState = 'connecting';
     rt.connStatusText = 'در حال اتصال...';
@@ -528,6 +602,9 @@ class AppController extends ChangeNotifier {
     rt.autoJoinedCurrent = false;
     rt.activeAutoCourseId = '';
     rt.activeAutoEndDt = null;
+    rt.voiceSpeakers.clear();
+    rt.shareStatus = const SharedMediaStatus();
+    await platform.clearClassVoiceAccount(accountId);
     await _syncForegroundService();
     notifyListeners();
   }
@@ -655,6 +732,44 @@ class AppController extends ChangeNotifier {
         }
       case 'clear_history':
         rt.messages.clear();
+      case 'shared_state':
+        final st = payload['status'];
+        if (st is SharedMediaStatus) {
+          if (st.status != 'stopped' ||
+              rt.shareStatus.status != 'loading' && rt.shareStatus.status != 'error') {
+            rt.shareStatus = st;
+          }
+        }
+      case 'shared_file':
+        final fname = (payload['name'] ?? '').toString().trim();
+        if (fname.isNotEmpty) {
+          addLog('info', '📎 فایل اشتراکی در کلاس: $fname', accountLabel: rt.config.label);
+        }
+      case 'shared_image':
+        final item = payload['item'];
+        if (item is SharedClassItem) {
+          _ingestSharedImage(rt, item, isActiveView: settings.activeAccountId == accountId);
+        }
+      case 'shared_frame':
+        final item = payload['item'];
+        if (item is SharedClassItem) {
+          _ingestSharedFrame(rt, item);
+        }
+      case 'voice_speakers':
+        final rawList = payload['speakers'];
+        if (rawList is List<VoiceSpeakerInfo>) {
+          final prevLevels = <String, ({bool speaking, double rms})>{
+            for (final s in rt.voiceSpeakers) s.key: (speaking: s.isSpeaking, rms: s.rms),
+          };
+          rt.voiceSpeakers
+            ..clear()
+            ..addAll(rawList.map((sp) {
+              final prev = prevLevels[sp.key];
+              return prev != null
+                  ? sp.copyWith(isSpeaking: sp.isSpeaking || prev.speaking, rms: prev.rms)
+                  : sp;
+            }));
+        }
       case 'log':
         addLog(
           (payload['level'] ?? 'info').toString(),
@@ -663,6 +778,236 @@ class AppController extends ChangeNotifier {
         );
     }
     notifyListeners();
+  }
+
+  // ---------------------------------------------------------------------------
+  // Shared Class Media & Live VoIP Controls
+  // ---------------------------------------------------------------------------
+
+  void _ingestSharedImage(
+    AccountRuntime rt,
+    SharedClassItem item, {
+    required bool isActiveView,
+  }) {
+    var replaced = false;
+    for (var i = 0; i < rt.sharedImages.length; i++) {
+      if (rt.sharedImages[i].id == item.id) {
+        rt.sharedImages[i] = item;
+        replaced = true;
+        break;
+      }
+    }
+    if (!replaced) {
+      rt.sharedImages.add(item);
+      if (rt.sharedImages.length > 40) {
+        rt.sharedImages.removeRange(0, rt.sharedImages.length - 40);
+      }
+    }
+    rt.activeSharedId = item.id;
+    rt.shareStatus = SharedMediaStatus(
+      podId: item.podId,
+      podName: item.podName,
+      ctId: item.ctId,
+      kind: item.kind,
+      status: 'active',
+      title: item.title,
+      text: item.title,
+    );
+    if (!replaced && (!isActiveView || currentTabIndex != 7)) {
+      rt.unreadSharedCount += 1;
+      if (settings.notificationsEnabled) {
+        unawaited(platform.showNotification(
+          id: 6200 + rt.config.id.hashCode.abs() % 50,
+          title: '🖼 تصویر جدید در کلاس (${rt.config.label})',
+          body: item.title,
+        ));
+      }
+    }
+  }
+
+  void _ingestSharedFrame(AccountRuntime rt, SharedClassItem item) {
+    for (var i = 0; i < rt.sharedImages.length; i++) {
+      if (rt.sharedImages[i].id == item.id) {
+        rt.sharedImages[i] = item;
+        return;
+      }
+    }
+    _ingestSharedImage(rt, item, isActiveView: settings.activeAccountId == rt.config.id);
+  }
+
+  void _mergeLiveVoiceActivity(AccountRuntime rt, List<dynamic> rawSpeakers) {
+    final liveMap = <String, ({String name, bool speaking, double rms})>{};
+    for (final e in rawSpeakers) {
+      if (e is! Map) continue;
+      final key = (e['key'] ?? '').toString();
+      if (key.isEmpty) continue;
+      liveMap[key] = (
+        name: (e['name'] ?? 'سخنران').toString(),
+        speaking: e['speaking'] == true,
+        rms: (e['rms'] as num?)?.toDouble() ?? 0.0,
+      );
+    }
+    final updated = <VoiceSpeakerInfo>[];
+    final seen = <String>{};
+    for (final sp in rt.voiceSpeakers) {
+      seen.add(sp.key);
+      final live = liveMap[sp.key];
+      if (live != null) {
+        updated.add(sp.copyWith(
+          name: live.name.isNotEmpty ? live.name : sp.name,
+          isSpeaking: live.speaking,
+          rms: live.rms,
+        ));
+      } else {
+        updated.add(sp.copyWith(isSpeaking: false, rms: 0.0));
+      }
+    }
+    for (final entry in liveMap.entries) {
+      if (seen.contains(entry.key)) continue;
+      updated.add(VoiceSpeakerInfo(
+        key: entry.key,
+        name: entry.value.name,
+        isSpeaking: entry.value.speaking,
+        rms: entry.value.rms,
+      ));
+    }
+    rt.voiceSpeakers
+      ..clear()
+      ..addAll(updated);
+    notifyListeners();
+  }
+
+  void selectSharedItem(String itemId) {
+    activeRuntime.activeSharedId = itemId;
+    notifyListeners();
+  }
+
+  void refreshActiveSharedContent() {
+    final rt = activeRuntime;
+    if (rt.watcher != null && rt.isConnected) {
+      rt.watcher!.refreshSharedContent();
+      addLog('info', 'درخواست تازه‌سازی تصاویر/اسلایدهای کلاس ارسال شد.', accountLabel: rt.config.label);
+    } else {
+      addLog('warn', 'برای تازه‌سازی تصویر ابتدا باید به کلاس متصل باشید.', accountLabel: rt.config.label);
+    }
+  }
+
+  Future<void> requestActivePdfPage(String ctId, int page1Based) async {
+    await activeRuntime.watcher?.requestPdfPage(ctId, page1Based);
+  }
+
+  void captureLiveScreenSnapshot() {
+    final rt = activeRuntime;
+    final cur = rt.activeSharedItem;
+    if (cur == null || cur.imageBytes.isEmpty) return;
+    final nowStr = formatTimeHms(iranClock.nowIran());
+    final snap = SharedClassItem(
+      id: 'snap_${DateTime.now().millisecondsSinceEpoch}',
+      podId: cur.podId,
+      podName: 'اسنپ‌شات صفحه زنده',
+      ctId: cur.ctId,
+      kind: 'screen_snapshot',
+      title: 'اسنپ‌شات صفحه ($nowStr)',
+      mime: cur.mime,
+      imageBytes: Uint8List.fromList(cur.imageBytes),
+      width: cur.width,
+      height: cur.height,
+      whenStr: nowStr,
+      isLive: false,
+    );
+    rt.sharedImages.add(snap);
+    rt.activeSharedId = snap.id;
+    addLog('info', '📸 اسنپ‌شات صفحه نمایش در گالری ثبت شد.', accountLabel: rt.config.label);
+    notifyListeners();
+  }
+
+  void clearActiveSharedImages() {
+    final rt = activeRuntime;
+    rt.sharedImages.clear();
+    rt.activeSharedId = '';
+    rt.unreadSharedCount = 0;
+    notifyListeners();
+  }
+
+  void setReceiveScreenShare(bool enabled) {
+    settings.receiveScreenShare = enabled;
+    for (final rt in runtimes.values) {
+      rt.watcher?.setReceiveScreenShare(enabled);
+    }
+    settingsRepo.save(settings);
+    addLog('info', enabled ? 'دریافت اشتراک صفحه زنده فعال شد.' : 'دریافت اشتراک صفحه زنده غیرفعال شد.');
+    notifyListeners();
+  }
+
+  void setClassVoiceEnabled(bool enabled) {
+    settings.voiceEnabled = enabled;
+    unawaited(platform.configureClassVoice(muted: !enabled));
+    for (final rt in runtimes.values) {
+      rt.watcher?.setReceiveVoice(enabled);
+    }
+    settingsRepo.save(settings);
+    addLog('info', enabled ? '🔊 صدای زنده کلاس فعال شد.' : '🔇 صدای زنده کلاس بی‌صدا شد.');
+    notifyListeners();
+  }
+
+  void setClassVoiceVolume(double volume) {
+    settings.voiceVolume = volume.clamp(0.0, 1.5);
+    unawaited(platform.configureClassVoice(volume: settings.voiceVolume));
+    settingsRepo.save(settings);
+    notifyListeners();
+  }
+
+  void setClassVoiceActiveOnly(bool activeOnly) {
+    settings.voiceActiveAccountOnly = activeOnly;
+    unawaited(platform.configureClassVoice(
+      activeAccountId: settings.activeAccountId,
+      activeAccountOnly: activeOnly,
+    ));
+    settingsRepo.save(settings);
+    notifyListeners();
+  }
+
+  Future<({bool ok, String path, String error})> saveSharedItemToGallery(SharedClassItem item) async {
+    final ext = item.mime.contains('jpeg') || item.mime.contains('jpg') ? 'jpg' : 'png';
+    final cleanTitle = item.title
+        .replaceAll(RegExp(r'[<>:"/\\|?*\r\n\t]+'), '_')
+        .trim();
+    final stem = cleanTitle.length > 40 ? cleanTitle.substring(0, 40) : (cleanTitle.isEmpty ? 'slide' : cleanTitle);
+    final fileName = '${stem}_${DateTime.now().millisecondsSinceEpoch}.$ext';
+    return platform.saveImageToGallery(
+      bytes: item.imageBytes,
+      fileName: fileName,
+      mimeType: item.mime,
+    );
+  }
+
+  Future<bool> shareSharedItem(SharedClassItem item) async {
+    final ext = item.mime.contains('jpeg') || item.mime.contains('jpg') ? 'jpg' : 'png';
+    return platform.shareImageFile(
+      bytes: item.imageBytes,
+      fileName: 'makehazerim_slide.$ext',
+      mimeType: item.mime,
+    );
+  }
+
+  Future<void> askGeminiAboutSharedImage(SharedClassItem item) async {
+    currentTabIndex = 4;
+    notifyListeners();
+    if (!geminiService.isConnected) {
+      await connectGeminiLive();
+      await Future<void>.delayed(const Duration(milliseconds: 900));
+      if (!geminiService.isConnected) return;
+    }
+    final pageInfo = (item.pageNum > 0 && item.pageCount > 0)
+        ? ' (صفحه ${item.pageNum} از ${item.pageCount})'
+        : '';
+    final prompt =
+        'این تصویر مربوط به «${item.title}»$pageInfo در کلاس زنده ادوبی کانکت است. '
+        'لطفاً محتوای آن را به‌صورت خلاصه، شفاف و به فارسی توضیح بده و اگر سؤال یا تمرینی در آن هست، حلش کن.';
+    _streamingUserId = '';
+    _streamingModelId = '';
+    _addGeminiFeed('system', '🖼 تصویر «${item.title}»$pageInfo برای تحلیل به جمنای ارسال شد.');
+    geminiService.sendImageAndText(item.imageBytes, prompt, mimeType: item.mime);
   }
 
   bool sendManualChatMessage(String text, {String? accountId}) {
@@ -1393,10 +1738,40 @@ class AppController extends ChangeNotifier {
           'gemini': 4,
           'reports': 5,
           'settings': 6,
+          'share': 7,
+          'images': 7,
         };
         final p = (args['page'] ?? '').toString().toLowerCase();
         if (pageMap.containsKey(p)) selectTab(pageMap[p]!);
         return {'ok': true, 'active_tab': p};
+
+      case 'get_shared_class_media':
+        final rt = resolveAccount(args['account']?.toString()) ?? activeRuntime;
+        final item = rt.activeSharedItem;
+        if (item == null) {
+          return {
+            'ok': true,
+            'has_image': false,
+            'status': rt.shareStatus.status,
+            'status_text': rt.shareStatus.text,
+            'gallery_count': 0,
+          };
+        }
+        final resp = <String, dynamic>{
+          'ok': true,
+          'has_image': true,
+          'title': item.title,
+          'kind': item.kind,
+          'page_num': item.pageNum,
+          'page_count': item.pageCount,
+          'gallery_count': rt.sharedImages.length,
+          'when': item.whenStr,
+        };
+        if (args['include_image'] != false && item.imageBytes.isNotEmpty) {
+          resp['__realtime_video_jpeg_b64__'] = base64Encode(item.imageBytes);
+          resp['__realtime_video_mime__'] = item.mime;
+        }
+        return resp;
 
       case 'update_app_ui_preferences':
         updateAppearance(

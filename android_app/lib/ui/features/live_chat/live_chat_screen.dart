@@ -6,7 +6,12 @@ import '../../../domain/models/app_models.dart';
 import '../../core/app_controller.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/widgets/glass_widgets.dart';
+import '../class_media/class_media_screen.dart';
 
+/// Screen 1: Live Chat — Obsidian Calm & Solar Gold minimalist redesign.
+/// Features borderless top bar with tappable account selector, conditional top-left
+/// Vadana login button, ONE unified live voice & slide bar, text-only gold-underlined
+/// filters, airy borderless chat bubbles, and a sleek floating pill composer.
 class LiveChatScreen extends StatefulWidget {
   const LiveChatScreen({
     super.key,
@@ -14,12 +19,14 @@ class LiveChatScreen extends StatefulWidget {
     required this.palette,
     required this.onOpenGeminiQuick,
     required this.onOpenConnection,
+    required this.onOpenClassMedia,
   });
 
   final AppController controller;
   final AppPalette palette;
   final VoidCallback onOpenGeminiQuick;
   final VoidCallback onOpenConnection;
+  final VoidCallback onOpenClassMedia;
 
   @override
   State<LiveChatScreen> createState() => _LiveChatScreenState();
@@ -44,11 +51,11 @@ class _LiveChatScreenState extends State<LiveChatScreen> {
   ];
 
   static const List<Color> _senderColors = [
-    Color(0xFF38BDF8),
-    Color(0xFFFB923C),
-    Color(0xFFA78BFA),
-    Color(0xFF34D399),
-    Color(0xFFF472B6),
+    Color(0xFF93C5FD),
+    Color(0xFFC4B5FD),
+    Color(0xFFF9A8D4),
+    Color(0xFF6EE7B7),
+    Color(0xFFFCD34D),
   ];
 
   @override
@@ -78,7 +85,7 @@ class _LiveChatScreenState extends State<LiveChatScreen> {
       });
     } else {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('ابتدا از دکمه کنترل اتصال به کلاس متصل شوید.')),
+        const SnackBar(content: Text('ابتدا از آیکون تنظیمات اتصال به کلاس متصل شوید.')),
       );
     }
   }
@@ -89,31 +96,37 @@ class _LiveChatScreenState extends State<LiveChatScreen> {
     final p = widget.palette;
     final rt = c.activeRuntime;
     final messages = c.filteredActiveMessages();
+    final otherUnread = c.allRuntimes
+        .where((r) => r.config.id != rt.config.id)
+        .fold<int>(0, (sum, r) => sum + r.unreadCount);
+
+    final statusSummary = rt.isConnected
+        ? 'متصل • ${toPersianDigits(rt.onlineUsers)} کاربر • ${rt.config.label}'
+        : '${rt.connStatusText} • ${rt.config.label}';
 
     return Column(
       children: [
-        // 1. Sleek Floating Header Card (exact match to Nano Banana Screen 1)
+        // 1. Borderless Minimalist Top Bar
         Padding(
-          padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
-          child: GlassCard(
-            palette: p,
-            radius: 22,
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-            child: Row(
-              children: [
-                BrandLogoBadge(palette: p, size: 42),
-                const SizedBox(width: 10),
-                Expanded(
+          padding: const EdgeInsets.fromLTRB(16, 10, 16, 8),
+          child: Row(
+            children: [
+              BrandLogoBadge(palette: p, size: 32),
+              const SizedBox(width: 10),
+              Expanded(
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: () => showAccountSwitcherSheet(context, controller: c, palette: p),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        appNameFa,
+                        rt.roomTitle.isNotEmpty ? rt.roomTitle : appNameFa,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
                           color: p.textPrimary,
-                          fontSize: 16,
+                          fontSize: 16.5,
                           fontWeight: FontWeight.w800,
                         ),
                       ),
@@ -131,106 +144,132 @@ class _LiveChatScreenState extends State<LiveChatScreen> {
                             ),
                           ),
                           const SizedBox(width: 6),
-                          Expanded(
+                          Flexible(
                             child: Text(
-                              rt.isConnected
-                                  ? '${rt.roomTitle.isNotEmpty ? rt.roomTitle : 'کلاس فعال'} • متصل'
-                                  : rt.connStatusText,
+                              statusSummary,
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(
-                                color: rt.isConnected ? p.textSecondary : p.textMuted,
+                                color: p.textSecondary,
                                 fontSize: 11.5,
-                                fontWeight: FontWeight.w600,
+                                fontWeight: FontWeight.w500,
                               ),
                             ),
                           ),
+                          const SizedBox(width: 2),
+                          Icon(
+                            Icons.keyboard_arrow_down_rounded,
+                            size: 15,
+                            color: p.textMuted,
+                          ),
+                          if (otherUnread > 0) ...[
+                            const SizedBox(width: 4),
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                              decoration: BoxDecoration(
+                                color: p.danger,
+                                borderRadius: BorderRadius.circular(999),
+                              ),
+                              child: Text(
+                                toPersianDigits(otherUnread),
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 9.5,
+                                  fontWeight: FontWeight.w800,
+                                ),
+                              ),
+                            ),
+                          ],
                         ],
                       ),
                     ],
                   ),
                 ),
-                const SizedBox(width: 8),
-                // Golden Gemini Quick Trigger Pill
-                PrimaryGlowButton(
-                  palette: p,
-                  label: 'جمنای',
-                  icon: Icons.auto_awesome_rounded,
-                  fullWidth: false,
-                  height: 38,
-                  radius: 999,
-                  onPressed: widget.onOpenGeminiQuick,
-                ),
-                const SizedBox(width: 8),
-                FrostedIconButton(
-                  palette: p,
-                  icon: Icons.tune_rounded,
-                  tooltip: 'اتصال، تایمر و تنظیمات ربات',
-                  size: 40,
-                  active: c.anyTimerActive || rt.config.autoRepeat,
-                  badgeDot: c.anyTimerActive,
-                  onTap: widget.onOpenConnection,
-                ),
+              ),
+              const SizedBox(width: 6),
+              FrostedIconButton(
+                palette: p,
+                bare: true,
+                icon: Icons.photo_library_outlined,
+                tooltip: 'تصاویر و اسلایدهای کلاس',
+                size: 36,
+                active: rt.sharedImages.isNotEmpty,
+                badgeDot: rt.unreadSharedCount > 0 || rt.sharedImages.isNotEmpty,
+                badgeColor: p.accent,
+                onTap: widget.onOpenClassMedia,
+              ),
+              FrostedIconButton(
+                palette: p,
+                bare: true,
+                icon: Icons.tune_rounded,
+                tooltip: 'اتصال، تایمر و تنظیمات ربات',
+                size: 36,
+                active: c.anyTimerActive || rt.config.autoRepeat,
+                badgeDot: c.anyTimerActive,
+                badgeColor: p.accent,
+                onTap: widget.onOpenConnection,
+              ),
+              if (!c.hasAnyVadanaLogin) ...[
+                const SizedBox(width: 4),
+                VadanaLoginButton(controller: c, palette: p),
               ],
-            ),
+            ],
           ),
         ),
 
-        // 2. Multi-Account Floating Pills (directly on dark canvas, zero heavy box)
-        AccountSwitcherBar(controller: c, palette: p),
-        const SizedBox(height: 10),
+        // 2. ONE Unified Live Voice & Active Slide Pill Strip
+        ChatClassMediaStrip(
+          controller: c,
+          palette: p,
+          onOpenFullMedia: widget.onOpenClassMedia,
+        ),
 
-        // 3. Slim Filter & Stats Strip
-        SizedBox(
-          height: 36,
-          child: ListView(
-            scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.symmetric(horizontal: 16),
+        // 3. Whisper-Quiet Text-Only Filter Tabs with Solar Gold Underline
+        Container(
+          height: 40,
+          decoration: BoxDecoration(
+            border: Border(bottom: BorderSide(color: p.hairline)),
+          ),
+          child: Row(
             children: [
-              _FilterPill(
-                palette: p,
-                label: 'همه',
-                selected: c.chatFilter == 'all',
-                onTap: () => c.setChatFilter('all'),
-              ),
-              const SizedBox(width: 7),
-              _FilterPill(
-                palette: p,
-                label: 'همگانی',
-                selected: c.chatFilter == 'public',
-                onTap: () => c.setChatFilter('public'),
-              ),
-              const SizedBox(width: 7),
-              _FilterPill(
-                palette: p,
-                label: 'خصوصی',
-                selected: c.chatFilter == 'private',
-                onTap: () => c.setChatFilter('private'),
-              ),
-              const SizedBox(width: 7),
-              _FilterPill(
-                palette: p,
-                label: 'ارائه‌دهندگان',
-                selected: c.chatFilter == 'presenters',
-                onTap: () => c.setChatFilter('presenters'),
-              ),
-              const SizedBox(width: 7),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 11),
-                alignment: Alignment.center,
-                decoration: BoxDecoration(
-                  color: p.cardSubtle,
-                  borderRadius: BorderRadius.circular(999),
-                  border: Border.all(color: p.cardBorder),
-                ),
-                child: Text(
-                  '${toPersianDigits(rt.onlineUsers)} کاربر • ${toPersianDigits(messages.length)} پیام',
-                  style: TextStyle(color: p.textMuted, fontSize: 11.5, fontWeight: FontWeight.w600),
+              Expanded(
+                child: ListView(
+                  scrollDirection: Axis.horizontal,
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  children: [
+                    _MinimalFilterTab(
+                      palette: p,
+                      label: 'همه',
+                      selected: c.chatFilter == 'all',
+                      onTap: () => c.setChatFilter('all'),
+                    ),
+                    const SizedBox(width: 20),
+                    _MinimalFilterTab(
+                      palette: p,
+                      label: 'همگانی',
+                      selected: c.chatFilter == 'public',
+                      onTap: () => c.setChatFilter('public'),
+                    ),
+                    const SizedBox(width: 20),
+                    _MinimalFilterTab(
+                      palette: p,
+                      label: 'خصوصی',
+                      selected: c.chatFilter == 'private',
+                      onTap: () => c.setChatFilter('private'),
+                    ),
+                    const SizedBox(width: 20),
+                    _MinimalFilterTab(
+                      palette: p,
+                      label: 'ارائه‌دهندگان',
+                      selected: c.chatFilter == 'presenters',
+                      onTap: () => c.setChatFilter('presenters'),
+                    ),
+                  ],
                 ),
               ),
-              const SizedBox(width: 7),
               FrostedIconButton(
                 palette: p,
+                bare: true,
                 icon: _showSearch ? Icons.close_rounded : Icons.search_rounded,
                 tooltip: 'جستجو در چت',
                 size: 36,
@@ -245,23 +284,23 @@ class _LiveChatScreenState extends State<LiveChatScreen> {
                   });
                 },
               ),
-              if (rt.messages.isNotEmpty) ...[
-                const SizedBox(width: 6),
+              if (rt.messages.isNotEmpty)
                 FrostedIconButton(
                   palette: p,
-                  icon: Icons.delete_sweep_rounded,
+                  bare: true,
+                  icon: Icons.delete_sweep_outlined,
                   tooltip: 'پاک کردن نمایش چت',
                   size: 36,
                   onTap: () => c.clearChatFeed(rt.config.id),
                 ),
-              ],
+              const SizedBox(width: 8),
             ],
           ),
         ),
 
         if (_showSearch)
           Padding(
-            padding: const EdgeInsets.fromLTRB(16, 10, 16, 2),
+            padding: const EdgeInsets.fromLTRB(16, 10, 16, 4),
             child: TextField(
               controller: _searchCtrl,
               autofocus: true,
@@ -274,9 +313,7 @@ class _LiveChatScreenState extends State<LiveChatScreen> {
             ),
           ),
 
-        const SizedBox(height: 8),
-
-        // 4. Clean Spacious Messages Stream
+        // 4. Airy Borderless Messages Stream
         Expanded(
           child: messages.isEmpty
               ? _EmptyChatHero(
@@ -288,14 +325,15 @@ class _LiveChatScreenState extends State<LiveChatScreen> {
                 )
               : ListView.builder(
                   controller: _scrollCtrl,
-                  padding: const EdgeInsets.fromLTRB(16, 6, 16, 14),
+                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 14),
                   itemCount: messages.length,
                   itemBuilder: (ctx, i) {
                     final m = messages[i];
                     if (m.isAutoBot) {
                       return _AutoBotInlinePill(key: ValueKey(m.id), message: m, palette: p);
                     }
-                    final senderColor = _senderColors[m.sender.hashCode.abs() % _senderColors.length];
+                    final senderColor =
+                        _senderColors[m.sender.hashCode.abs() % _senderColors.length];
                     return _ChatBubble(
                       key: ValueKey(m.id),
                       message: m,
@@ -306,10 +344,10 @@ class _LiveChatScreenState extends State<LiveChatScreen> {
                 ),
         ),
 
-        // Quick Replies Drawer
+        // Quick Replies Strip
         if (_showEmoji)
           SizedBox(
-            height: 44,
+            height: 42,
             child: ListView.separated(
               scrollDirection: Axis.horizontal,
               padding: const EdgeInsets.symmetric(horizontal: 16),
@@ -340,7 +378,7 @@ class _LiveChatScreenState extends State<LiveChatScreen> {
             ),
           ),
 
-        // 5. Sleek Pill Composer (exact match to Nano Banana Screen 1)
+        // 5. Sleek Floating Pill Composer
         Container(
           padding: const EdgeInsets.fromLTRB(16, 8, 16, 10),
           decoration: BoxDecoration(
@@ -353,9 +391,9 @@ class _LiveChatScreenState extends State<LiveChatScreen> {
                   decoration: BoxDecoration(
                     color: p.cardBg,
                     borderRadius: BorderRadius.circular(999),
-                    border: Border.all(color: p.cardBorder),
+                    border: Border.all(color: p.cardBorder, width: 0.85),
                   ),
-                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                  padding: const EdgeInsets.symmetric(horizontal: 6),
                   child: Row(
                     children: [
                       IconButton(
@@ -369,7 +407,7 @@ class _LiveChatScreenState extends State<LiveChatScreen> {
                               ? Icons.keyboard_alt_outlined
                               : Icons.sentiment_satisfied_alt_rounded,
                           color: _showEmoji ? p.accent : p.textMuted,
-                          size: 22,
+                          size: 21,
                         ),
                       ),
                       Expanded(
@@ -396,25 +434,21 @@ class _LiveChatScreenState extends State<LiveChatScreen> {
                 ),
               ),
               const SizedBox(width: 10),
-              // Glowing Circular Golden Send Button
               Opacity(
-                opacity: rt.isConnected ? 1.0 : 0.45,
+                opacity: rt.isConnected ? 1.0 : 0.42,
                 child: Container(
-                  width: 48,
-                  height: 48,
+                  width: 44,
+                  height: 44,
                   decoration: BoxDecoration(
                     shape: BoxShape.circle,
-                    gradient: LinearGradient(colors: [p.accent, p.accentDeep]),
-                    boxShadow: rt.isConnected
-                        ? [BoxShadow(color: p.accentGlow, blurRadius: 14, offset: const Offset(0, 3))]
-                        : null,
+                    color: p.accent,
                   ),
                   child: Material(
                     color: Colors.transparent,
                     child: InkWell(
                       customBorder: const CircleBorder(),
                       onTap: rt.isConnected ? _send : null,
-                      child: Icon(Icons.send_rounded, color: p.onAccent, size: 21),
+                      child: Icon(Icons.send_rounded, color: p.onAccent, size: 20),
                     ),
                   ),
                 ),
@@ -427,8 +461,8 @@ class _LiveChatScreenState extends State<LiveChatScreen> {
   }
 }
 
-class _FilterPill extends StatelessWidget {
-  const _FilterPill({
+class _MinimalFilterTab extends StatelessWidget {
+  const _MinimalFilterTab({
     required this.palette,
     required this.label,
     required this.selected,
@@ -443,27 +477,34 @@ class _FilterPill extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return GestureDetector(
+      behavior: HitTestBehavior.opaque,
       onTap: () {
         HapticFeedback.selectionClick();
         onTap();
       },
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 160),
-        padding: const EdgeInsets.symmetric(horizontal: 14),
-        alignment: Alignment.center,
-        decoration: BoxDecoration(
-          color: selected ? palette.accent : palette.cardSubtle,
-          borderRadius: BorderRadius.circular(999),
-          border: Border.all(color: selected ? palette.accent : palette.cardBorder),
-        ),
-        child: Text(
-          label,
-          style: TextStyle(
-            color: selected ? palette.onAccent : palette.textSecondary,
-            fontSize: 12,
-            fontWeight: selected ? FontWeight.w800 : FontWeight.w600,
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          const Spacer(),
+          Text(
+            label,
+            style: TextStyle(
+              color: selected ? palette.textPrimary : palette.textMuted,
+              fontSize: 13,
+              fontWeight: selected ? FontWeight.w800 : FontWeight.w600,
+            ),
           ),
-        ),
+          const Spacer(),
+          AnimatedContainer(
+            duration: const Duration(milliseconds: 170),
+            height: 2.2,
+            width: selected ? 30 : 0,
+            decoration: BoxDecoration(
+              color: palette.accent,
+              borderRadius: BorderRadius.circular(999),
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -481,29 +522,38 @@ class _AutoBotInlinePill extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final shortTime =
+        message.whenStr.length >= 5 ? message.whenStr.substring(0, 5) : message.whenStr;
     return Center(
       child: Container(
-        margin: const EdgeInsets.symmetric(vertical: 8),
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+        margin: const EdgeInsets.symmetric(vertical: 10),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
         decoration: BoxDecoration(
-          color: palette.accentBg,
-          borderRadius: BorderRadius.circular(14),
-          border: Border.all(color: palette.accentBorder),
+          color: palette.cardBg,
+          borderRadius: BorderRadius.circular(999),
+          border: Border.all(color: palette.cardBorder),
         ),
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(Icons.repeat_rounded, size: 16, color: palette.accent),
+            Icon(Icons.repeat_rounded, size: 15, color: palette.accent),
             const SizedBox(width: 7),
             Flexible(
               child: Text(
-                '${message.sender} • ${message.text}  ${toPersianDigits(message.whenStr.substring(0, 5))}',
+                'ربات تکرار • ${message.text}',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
                 style: TextStyle(
-                  color: palette.accentSoft,
+                  color: palette.textSecondary,
                   fontSize: 12,
-                  fontWeight: FontWeight.w700,
+                  fontWeight: FontWeight.w600,
                 ),
               ),
+            ),
+            const SizedBox(width: 8),
+            Text(
+              toPersianDigits(shortTime),
+              style: TextStyle(color: palette.textMuted, fontSize: 10.5),
             ),
           ],
         ),
@@ -529,20 +579,16 @@ class _ChatBubble extends StatelessWidget {
     final isMe = message.isMe;
     final isPrivate = message.type == 2;
     final bg = isMe
-        ? palette.accentBg
-        : (isPrivate ? palette.warnBg : palette.cardBg);
-    final bd = isMe
-        ? palette.accentBorder.withValues(alpha: 0.65)
-        : (isPrivate ? palette.warnBorder : palette.cardBorder);
-    final shortTime = message.whenStr.length >= 5
-        ? message.whenStr.substring(0, 5)
-        : message.whenStr;
+        ? palette.bubbleOutgoing
+        : (isPrivate ? palette.warnBg : palette.bubbleIncoming);
+    final shortTime =
+        message.whenStr.length >= 5 ? message.whenStr.substring(0, 5) : message.whenStr;
 
     return Align(
       alignment: isMe ? AlignmentDirectional.centerEnd : AlignmentDirectional.centerStart,
       child: Container(
         margin: const EdgeInsets.symmetric(vertical: 5),
-        constraints: BoxConstraints(maxWidth: MediaQuery.sizeOf(context).width * 0.82),
+        constraints: BoxConstraints(maxWidth: MediaQuery.sizeOf(context).width * 0.80),
         padding: const EdgeInsets.fromLTRB(14, 10, 14, 9),
         decoration: BoxDecoration(
           color: bg,
@@ -552,7 +598,12 @@ class _ChatBubble extends StatelessWidget {
             bottomStart: Radius.circular(isMe ? 18 : 6),
             bottomEnd: Radius.circular(isMe ? 6 : 18),
           ),
-          border: Border.all(color: bd),
+          border: Border.all(
+            color: isPrivate
+                ? palette.warnBorder
+                : (isMe ? palette.accentBorder.withValues(alpha: 0.28) : palette.cardBorder),
+            width: 0.85,
+          ),
         ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -568,8 +619,8 @@ class _ChatBubble extends StatelessWidget {
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
                         color: senderColor,
-                        fontSize: 12.5,
-                        fontWeight: FontWeight.w800,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
                       ),
                     ),
                   ),
@@ -601,14 +652,14 @@ class _ChatBubble extends StatelessWidget {
             Row(
               mainAxisSize: MainAxisSize.min,
               children: [
+                if (isMe) ...[
+                  Icon(Icons.done_all_rounded, size: 14, color: palette.accent),
+                  const SizedBox(width: 4),
+                ],
                 Text(
                   toPersianDigits(shortTime),
                   style: TextStyle(color: palette.textMuted, fontSize: 10.5),
                 ),
-                if (isMe) ...[
-                  const SizedBox(width: 4),
-                  Icon(Icons.done_all_rounded, size: 14, color: palette.accent),
-                ],
               ],
             ),
           ],
@@ -645,16 +696,15 @@ class _EmptyChatHero extends StatelessWidget {
             mainAxisSize: MainAxisSize.min,
             children: [
               Container(
-                width: 64,
-                height: 64,
+                width: 56,
+                height: 56,
                 decoration: BoxDecoration(
                   color: palette.accentBg,
                   shape: BoxShape.circle,
-                  border: Border.all(color: palette.accentBorder),
                 ),
                 child: Icon(
-                  isConnected ? Icons.mark_chat_read_rounded : Icons.forum_rounded,
-                  size: 30,
+                  isConnected ? Icons.mark_chat_read_rounded : Icons.forum_outlined,
+                  size: 26,
                   color: palette.accent,
                 ),
               ),
@@ -666,7 +716,7 @@ class _EmptyChatHero extends StatelessWidget {
                 textAlign: TextAlign.center,
                 style: TextStyle(
                   color: palette.textPrimary,
-                  fontSize: 15.5,
+                  fontSize: 15,
                   fontWeight: FontWeight.w800,
                 ),
               ),
@@ -682,7 +732,7 @@ class _EmptyChatHero extends StatelessWidget {
                 const SizedBox(height: 18),
                 PrimaryGlowButton(
                   palette: palette,
-                  height: 46,
+                  height: 44,
                   label: 'اتصال به اتاق و تنظیم تایمر',
                   icon: Icons.bolt_rounded,
                   onPressed: onOpenConnection,
@@ -693,6 +743,7 @@ class _EmptyChatHero extends StatelessWidget {
                   label: 'ورود خودکار از اتوماسیون کلاس‌ها',
                   icon: Icons.ondemand_video_rounded,
                   expand: true,
+                  radius: 14,
                   onPressed: onOpenAutomation,
                 ),
               ],

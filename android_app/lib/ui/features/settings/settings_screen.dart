@@ -7,11 +7,9 @@ import '../../core/app_controller.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/widgets/glass_widgets.dart';
 
-/// Screen 8: Settings & Android Background Permissions Hub
-/// Redesigned to exact Nano Banana visual compactness:
-/// - Warm amber-bordered compact 1-line Android Permissions Hub at top
-/// - 50/50 Dark/Light switcher + yellow/green chips + A-/A+ font stepper
-/// - Compact Gemini Live API Key + 3 tappable bottom-sheet selector pills (no clunky dropdowns!)
+/// Screen 9: Settings & Permissions — Obsidian Calm & Solar Gold minimalist redesign.
+/// Features borderless header with conditional top-left Vadana login pill, smart collapsible
+/// Android permissions summary banner, and clean iOS-style grouped lists with MinimalSwitch.
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({
     super.key,
@@ -32,7 +30,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
   final TextEditingController _apiKeyCtrl = TextEditingController();
   final TextEditingController _proxyCtrl = TextEditingController();
   bool _obscureKey = true;
+  bool _showApiKeyEditor = false;
   bool _showProxyField = false;
+  bool? _permsExpandedOverride;
   bool _synced = false;
 
   void _syncOnce() {
@@ -96,237 +96,334 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final p = widget.palette;
     final perm = c.permissions;
     final s = c.settings;
+    final allPermsOk = perm.grantedCount >= 4;
+    final permsExpanded = _permsExpandedOverride ?? !allPermsOk;
+    final hasApiKey = c.geminiApiKey.trim().isNotEmpty;
 
     return Column(
       children: [
-        // 1. Clean Purpose-Built Header (exact match to Nano Banana Screen 8)
+        // 1. Borderless Minimalist Header
         Padding(
-          padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
+          padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
           child: Row(
             children: [
-              BrandLogoBadge(palette: p, size: 38),
+              BrandLogoBadge(palette: p, size: 32),
               const SizedBox(width: 10),
               Expanded(
                 child: Text(
-                  'تنظیمات و مجوزها',
+                  'تنظیمات',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: TextStyle(color: p.textPrimary, fontSize: 17.5, fontWeight: FontWeight.w800),
+                  style: TextStyle(
+                    color: p.textPrimary,
+                    fontSize: 18,
+                    fontWeight: FontWeight.w800,
+                  ),
                 ),
               ),
               GlassPillButton(
                 palette: p,
-                height: 38,
-                radius: 12,
+                height: 34,
+                radius: 11,
+                bgColor: p.cardBg,
                 icon: Icons.analytics_outlined,
                 label: 'گزارشات ربات',
                 onPressed: widget.onOpenReports,
               ),
+              if (!c.hasAnyVadanaLogin) ...[
+                const SizedBox(width: 6),
+                VadanaLoginButton(controller: c, palette: p),
+              ],
             ],
           ),
         ),
 
         Expanded(
           child: ListView(
-            padding: const EdgeInsets.fromLTRB(16, 2, 16, 28),
+            padding: const EdgeInsets.fromLTRB(16, 2, 16, 36),
             children: [
               // ---------------------------------------------------------------
-              // CARD 1: ANDROID PERMISSIONS HUB (Compact 1-Line Scannable Rows!)
+              // 2. SMART COLLAPSIBLE ANDROID PERMISSIONS BANNER
               // ---------------------------------------------------------------
-              GlassCard(
-                palette: p,
-                glow: perm.grantedCount < 4,
-                borderColor: perm.grantedCount < 4 ? p.accentBorder : p.successBorder,
-                padding: const EdgeInsets.all(15),
+              Container(
+                decoration: BoxDecoration(
+                  color: allPermsOk
+                      ? (p.isDark ? const Color(0xFF101A15) : p.successBg)
+                      : (p.isDark ? const Color(0xFF1A170E) : p.accentBg),
+                  borderRadius: BorderRadius.circular(16),
+                  border: Border.all(
+                    color: allPermsOk
+                        ? p.successBorder.withValues(alpha: 0.45)
+                        : p.accentBorder.withValues(alpha: 0.48),
+                    width: 0.9,
+                  ),
+                ),
                 child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Row(
-                      children: [
-                        Icon(Icons.shield_outlined, color: p.accent, size: 20),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: Text(
-                            'مجوزهای ضروری اندروید (اجرای پس‌زمینه)',
-                            style: TextStyle(color: p.textPrimary, fontSize: 14.5, fontWeight: FontWeight.w800),
-                          ),
+                    InkWell(
+                      borderRadius: BorderRadius.circular(16),
+                      onTap: () {
+                        HapticFeedback.selectionClick();
+                        setState(() => _permsExpandedOverride = !permsExpanded);
+                      },
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
+                        child: Row(
+                          children: [
+                            Icon(
+                              allPermsOk
+                                  ? Icons.verified_user_rounded
+                                  : Icons.shield_outlined,
+                              color: allPermsOk ? p.success : p.accent,
+                              size: 22,
+                            ),
+                            const SizedBox(width: 11),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    allPermsOk
+                                        ? 'تمام ۴ مجوز پس‌زمینه اندروید فعال است'
+                                        : '${toPersianDigits(perm.grantedCount)} از ۴ مجوز پس‌زمینه اندروید فعال است',
+                                    style: TextStyle(
+                                      color: p.textPrimary,
+                                      fontSize: 13.5,
+                                      fontWeight: FontWeight.w800,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    'باتری، اعلان، آلارم دقیق، میکروفون',
+                                    style: TextStyle(color: p.textSecondary, fontSize: 11.5),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Text(
+                                  'مدیریت',
+                                  style: TextStyle(
+                                    color: p.textSecondary,
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                                const SizedBox(width: 2),
+                                Icon(
+                                  permsExpanded
+                                      ? Icons.keyboard_arrow_up_rounded
+                                      : Icons.keyboard_arrow_down_rounded,
+                                  size: 18,
+                                  color: p.textSecondary,
+                                ),
+                              ],
+                            ),
+                          ],
                         ),
-                      ],
+                      ),
                     ),
-                    const SizedBox(height: 3),
-                    Text(
-                      'برای کارکرد پایدار ربات، تایمر و ورود خودکار به کلاس‌ها فعال کنید',
-                      style: TextStyle(color: p.textMuted, fontSize: 11.5),
-                    ),
-                    const SizedBox(height: 12),
-
-                    _CompactPermRow(
-                      palette: p,
-                      icon: Icons.battery_charging_full_rounded,
-                      label: 'معافیت مصرف باتری (پس‌زمینه)',
-                      granted: perm.batteryOptimizationIgnored,
-                      onAction: c.requestBatteryExemption,
-                    ),
-                    Divider(height: 14, color: p.hairline),
-
-                    _CompactPermRow(
-                      palette: p,
-                      icon: Icons.notifications_none_rounded,
-                      label: 'اعلان‌ها و سرویس پایدار',
-                      granted: perm.notificationsGranted,
-                      onAction: c.requestNotificationsPerm,
-                    ),
-                    Divider(height: 14, color: p.hairline),
-
-                    _CompactPermRow(
-                      palette: p,
-                      icon: Icons.alarm_rounded,
-                      label: 'آلارم دقیق (ورود سر وقت به کلاس)',
-                      granted: perm.exactAlarmGranted,
-                      onAction: c.requestExactAlarmPerm,
-                    ),
-                    Divider(height: 14, color: p.hairline),
-
-                    _CompactPermRow(
-                      palette: p,
-                      icon: Icons.mic_none_rounded,
-                      label: 'میکروفون (گفتگوی صوتی جمنای)',
-                      granted: perm.microphoneGranted,
-                      onAction: c.requestMicrophonePerm,
-                    ),
-                    Divider(height: 14, color: p.hairline),
-
-                    Row(
-                      children: [
-                        Icon(Icons.rocket_launch_outlined, size: 19, color: p.textSecondary),
-                        const SizedBox(width: 9),
-                        Expanded(
-                          child: Text(
-                            'اجرای خودکار پس از ریستارت گوشی',
-                            style: TextStyle(color: p.textPrimary, fontSize: 13, fontWeight: FontWeight.w600),
-                          ),
+                    if (permsExpanded) ...[
+                      Divider(height: 1, indent: 14, endIndent: 14, color: p.hairline),
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(14, 12, 14, 14),
+                        child: Column(
+                          children: [
+                            _CompactPermRow(
+                              palette: p,
+                              icon: Icons.battery_charging_full_rounded,
+                              label: 'معافیت مصرف باتری (پس‌زمینه)',
+                              granted: perm.batteryOptimizationIgnored,
+                              onAction: c.requestBatteryExemption,
+                            ),
+                            Divider(height: 16, color: p.hairline),
+                            _CompactPermRow(
+                              palette: p,
+                              icon: Icons.notifications_none_rounded,
+                              label: 'اعلان‌ها و سرویس پایدار',
+                              granted: perm.notificationsGranted,
+                              onAction: c.requestNotificationsPerm,
+                            ),
+                            Divider(height: 16, color: p.hairline),
+                            _CompactPermRow(
+                              palette: p,
+                              icon: Icons.alarm_rounded,
+                              label: 'آلارم دقیق (ورود سر وقت به کلاس)',
+                              granted: perm.exactAlarmGranted,
+                              onAction: c.requestExactAlarmPerm,
+                            ),
+                            Divider(height: 16, color: p.hairline),
+                            _CompactPermRow(
+                              palette: p,
+                              icon: Icons.mic_none_rounded,
+                              label: 'میکروفون (گفتگوی صوتی جمنای)',
+                              granted: perm.microphoneGranted,
+                              onAction: c.requestMicrophonePerm,
+                            ),
+                            Divider(height: 16, color: p.hairline),
+                            Row(
+                              children: [
+                                Icon(Icons.rocket_launch_outlined,
+                                    size: 18, color: p.textSecondary),
+                                const SizedBox(width: 9),
+                                Expanded(
+                                  child: Text(
+                                    'اجرای خودکار پس از ریستارت گوشی',
+                                    style: TextStyle(
+                                      color: p.textPrimary,
+                                      fontSize: 12.5,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                GlassPillButton(
+                                  palette: p,
+                                  height: 30,
+                                  label: 'تنظیمات',
+                                  onPressed: c.openOemAutostart,
+                                ),
+                              ],
+                            ),
+                          ],
                         ),
-                        const SizedBox(width: 8),
-                        GlassPillButton(
-                          palette: p,
-                          height: 32,
-                          label: 'تنظیمات',
-                          onPressed: c.openOemAutostart,
-                        ),
-                      ],
-                    ),
+                      ),
+                    ],
                   ],
                 ),
               ),
 
-              const SizedBox(height: 12),
+              const SizedBox(height: 20),
 
               // ---------------------------------------------------------------
-              // CARD 2: APPEARANCE & THEME (Exact Screen 8 Layout!)
+              // 3. APPEARANCE & DISPLAY (Grouped iOS-style Section)
               // ---------------------------------------------------------------
+              _SectionHeading(label: 'ظاهر و نمایش', palette: p),
               GlassCard(
                 palette: p,
-                padding: const EdgeInsets.all(15),
+                padding: EdgeInsets.zero,
                 child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(
-                      'ظاهر و تم اپلیکیشن',
-                      style: TextStyle(color: p.textPrimary, fontSize: 14.5, fontWeight: FontWeight.w800),
+                    // Theme Mode inline segmented control
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              'حالت نمایش',
+                              style: TextStyle(
+                                color: p.textPrimary,
+                                fontSize: 13.5,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ),
+                          SizedBox(
+                            width: 138,
+                            child: PillSegmentedBar(
+                              palette: p,
+                              height: 34,
+                              radius: 10,
+                              labels: const ['تیره', 'روشن'],
+                              selectedIndex: s.isDark ? 0 : 1,
+                              onSelected: (i) => c.updateAppearance(isDark: i == 0),
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
-                    const SizedBox(height: 12),
+                    Divider(height: 1, indent: 16, endIndent: 16, color: p.hairline),
 
-                    // 50/50 Dark / Light Segmented Buttons
-                    Row(
-                      children: [
-                        Expanded(
-                          child: GlassPillButton(
+                    // Accent Swatches (Solar Gold / Emerald Green)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              'رنگ تاکیدی',
+                              style: TextStyle(
+                                color: p.textPrimary,
+                                fontSize: 13.5,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ),
+                          _ColorSwatchCircle(
+                            color: const Color(0xFFF5C542),
+                            selected: s.accentTheme == 'yellow',
+                            ringColor: p.textPrimary,
+                            tooltip: 'طلایی (پیش‌فرض)',
+                            onTap: () => c.updateAppearance(accentTheme: 'yellow'),
+                          ),
+                          const SizedBox(width: 12),
+                          _ColorSwatchCircle(
+                            color: const Color(0xFF34D399),
+                            selected: s.accentTheme == 'green',
+                            ringColor: p.textPrimary,
+                            tooltip: 'سبز زمردی',
+                            onTap: () => c.updateAppearance(accentTheme: 'green'),
+                          ),
+                        ],
+                      ),
+                    ),
+                    Divider(height: 1, indent: 16, endIndent: 16, color: p.hairline),
+
+                    // Minimal Font Size Row
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              'اندازه قلم',
+                              style: TextStyle(
+                                color: p.textPrimary,
+                                fontSize: 13.5,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ),
+                          _TextStepButton(
+                            label: 'A-',
                             palette: p,
-                            height: 40,
-                            radius: 12,
-                            active: s.isDark,
-                            label: 'تیره',
-                            onPressed: () => c.updateAppearance(isDark: true),
+                            onTap: () => c.updateAppearance(fontScale: s.fontScale - 0.05),
                           ),
-                        ),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: GlassPillButton(
+                          Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 10),
+                            child: Text(
+                              '${toPersianDigits((s.fontScale * 100).round())}٪',
+                              style: TextStyle(
+                                color: p.textSecondary,
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ),
+                          _TextStepButton(
+                            label: 'A+',
                             palette: p,
-                            height: 40,
-                            radius: 12,
-                            active: !s.isDark,
-                            label: 'روشن',
-                            onPressed: () => c.updateAppearance(isDark: false),
+                            onTap: () => c.updateAppearance(fontScale: s.fontScale + 0.05),
                           ),
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
-                    const SizedBox(height: 12),
+                    Divider(height: 1, indent: 16, endIndent: 16, color: p.hairline),
 
-                    // Yellow / Green Accent Pills
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
-                      children: [
-                        _ColorAccentPill(
-                          palette: p,
-                          dotColor: const Color(0xFFFACC15),
-                          label: 'زرد (پیش‌فرض)',
-                          selected: s.accentTheme == 'yellow',
-                          onTap: () => c.updateAppearance(accentTheme: 'yellow'),
-                        ),
-                        _ColorAccentPill(
-                          palette: p,
-                          dotColor: const Color(0xFF22C55E),
-                          label: 'سبز',
-                          selected: s.accentTheme == 'green',
-                          onTap: () => c.updateAppearance(accentTheme: 'green'),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 12),
-
-                    // Sleek A- / A+ Font Size Row (NO clunky slider!)
-                    Row(
-                      children: [
-                        Expanded(
-                          child: Text(
-                            'اندازه قلم',
-                            style: TextStyle(color: p.textSecondary, fontSize: 13, fontWeight: FontWeight.w600),
-                          ),
-                        ),
-                        GlassPillButton(
-                          palette: p,
-                          height: 34,
-                          radius: 10,
-                          label: 'A+',
-                          onPressed: () => c.updateAppearance(fontScale: s.fontScale + 0.05),
-                        ),
-                        Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 12),
-                          child: Text(
-                            '${toPersianDigits((s.fontScale * 100).round())}٪',
-                            style: TextStyle(color: p.textPrimary, fontSize: 13, fontWeight: FontWeight.w800),
-                          ),
-                        ),
-                        GlassPillButton(
-                          palette: p,
-                          height: 34,
-                          radius: 10,
-                          label: 'A-',
-                          onPressed: () => c.updateAppearance(fontScale: s.fontScale - 0.05),
-                        ),
-                      ],
-                    ),
-                    Divider(height: 18, color: p.hairline),
-                    _CompactSwitchRow(
+                    _GroupedSwitchRow(
                       palette: p,
                       label: 'اعلان و صدای پیام جدید',
                       value: s.notificationsEnabled && s.soundAlert,
-                      onChanged: (v) => c.updateAppearance(notificationsEnabled: v, soundAlert: v),
+                      onChanged: (v) =>
+                          c.updateAppearance(notificationsEnabled: v, soundAlert: v),
                     ),
-                    _CompactSwitchRow(
+                    Divider(height: 1, indent: 16, endIndent: 16, color: p.hairline),
+
+                    _GroupedSwitchRow(
                       palette: p,
                       label: 'اتصال مجدد خودکار هنگام قطعی',
                       value: s.autoReconnect,
@@ -336,166 +433,266 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 ),
               ),
 
-              const SizedBox(height: 12),
+              const SizedBox(height: 20),
 
               // ---------------------------------------------------------------
-              // CARD 3: GEMINI LIVE & VPN ROUTING (Compact Pill Pickers!)
+              // 4. CLASS LIVE VOICE & SHARED MEDIA (Grouped Section)
               // ---------------------------------------------------------------
+              _SectionHeading(label: 'صدای زنده و تصاویر کلاس', palette: p),
               GlassCard(
                 palette: p,
-                padding: const EdgeInsets.all(15),
+                padding: EdgeInsets.zero,
                 child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Row(
-                      children: [
-                        Expanded(
-                          child: Text(
-                            'تنظیمات Gemini Live (همیشه از VPN)',
-                            style: TextStyle(color: p.textPrimary, fontSize: 14.5, fontWeight: FontWeight.w800),
-                          ),
-                        ),
-                        StatusPill(
-                          label: c.vpnStatus.viaVpn ? 'VPN فعال' : 'مستقیم',
-                          color: c.vpnStatus.viaVpn ? p.success : p.warn,
-                          bgColor: c.vpnStatus.viaVpn ? p.successBg : p.warnBg,
-                          compact: true,
-                        ),
-                      ],
+                    _GroupedSwitchRow(
+                      palette: p,
+                      label: 'صدای زنده کلاس (VoIP)',
+                      value: s.voiceEnabled,
+                      onChanged: c.setClassVoiceEnabled,
                     ),
-                    const SizedBox(height: 12),
-
-                    // Inline API Key + Save Button (exact Screen 8!)
-                    Row(
-                      children: [
-                        Expanded(
-                          child: TextField(
-                            controller: _apiKeyCtrl,
-                            textDirection: TextDirection.ltr,
-                            obscureText: _obscureKey,
-                            decoration: InputDecoration(
-                              hintText: 'AIza... (کلید API جمنای)',
-                              isDense: true,
-                              prefixIcon: Icon(Icons.lock_outline_rounded, size: 18, color: p.success),
-                              suffixIcon: IconButton(
-                                onPressed: () => setState(() => _obscureKey = !_obscureKey),
-                                icon: Icon(
-                                  _obscureKey ? Icons.visibility_off_outlined : Icons.visibility_outlined,
-                                  size: 18,
-                                  color: p.textMuted,
-                                ),
+                    Divider(height: 1, indent: 16, endIndent: 16, color: p.hairline),
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+                      child: Row(
+                        children: [
+                          Text(
+                            'بلندی صدا',
+                            style: TextStyle(
+                              color: p.textPrimary,
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Slider(
+                              value: s.voiceVolume.clamp(0.0, 1.5),
+                              min: 0.0,
+                              max: 1.5,
+                              divisions: 15,
+                              onChanged: s.voiceEnabled ? c.setClassVoiceVolume : null,
+                            ),
+                          ),
+                          SizedBox(
+                            width: 42,
+                            child: Text(
+                              '${toPersianDigits((s.voiceVolume * 100).round())}٪',
+                              textAlign: TextAlign.left,
+                              style: TextStyle(
+                                color: p.textSecondary,
+                                fontSize: 12,
+                                fontWeight: FontWeight.w700,
                               ),
                             ),
                           ),
-                        ),
-                        const SizedBox(width: 8),
-                        PrimaryGlowButton(
-                          palette: p,
-                          fullWidth: false,
-                          height: 46,
-                          radius: 13,
-                          label: 'ذخیره',
-                          onPressed: () async {
-                            final messenger = ScaffoldMessenger.of(context);
-                            await c.updateGeminiSettings(
-                              apiKey: _apiKeyCtrl.text,
-                              proxyUrl: _proxyCtrl.text,
-                            );
-                            if (mounted) {
-                              messenger.showSnackBar(
-                                const SnackBar(content: Text('✓ کلید API و تنظیمات با Android Keystore ذخیره شد.')),
-                              );
-                            }
-                          },
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
-
-                    const SizedBox(height: 12),
-
-                    // 3 Sleek Tappable Bottom-Sheet Selector Pills (Model / Voice / Thinking)
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
-                      children: [
-                        GlassPillButton(
-                          palette: p,
-                          height: 36,
-                          icon: Icons.smart_toy_outlined,
-                          label: s.geminiModel,
-                          onPressed: () => _pickModel(c, p),
-                        ),
-                        GlassPillButton(
-                          palette: p,
-                          height: 36,
-                          icon: Icons.graphic_eq_rounded,
-                          label: s.geminiVoice,
-                          onPressed: () => _pickVoice(c, p),
-                        ),
-                        GlassPillButton(
-                          palette: p,
-                          height: 36,
-                          active: s.geminiThinkingLevel == 'HIGH',
-                          icon: Icons.psychology_outlined,
-                          label: s.geminiThinkingLevel == 'HIGH'
-                              ? 'HIGH (دقیق‌ترین)'
-                              : s.geminiThinkingLevel,
-                          onPressed: () => _pickThinking(c, p),
-                        ),
-                      ],
-                    ),
-
-                    const SizedBox(height: 10),
-                    _CompactSwitchRow(
+                    Divider(height: 1, indent: 16, endIndent: 16, color: p.hairline),
+                    _GroupedSwitchRow(
                       palette: p,
-                      label: 'الزام عبور ترافیک جمنای از VPN',
-                      value: s.geminiRequireVpn,
-                      onChanged: (v) => c.updateGeminiSettings(requireVpn: v),
+                      label: 'پخش صدا فقط از اکانت فعال',
+                      value: s.voiceActiveAccountOnly,
+                      onChanged: c.setClassVoiceActiveOnly,
                     ),
+                    Divider(height: 1, indent: 16, endIndent: 16, color: p.hairline),
+                    _GroupedSwitchRow(
+                      palette: p,
+                      label: 'اشتراک صفحه زنده استاد',
+                      value: s.receiveScreenShare,
+                      onChanged: c.setReceiveScreenShare,
+                    ),
+                  ],
+                ),
+              ),
 
-                    // Optional Local Proxy toggle for Bypass-VPN setups
+              const SizedBox(height: 20),
+
+              // ---------------------------------------------------------------
+              // 5. GEMINI LIVE ASSISTANT (Grouped Section)
+              // ---------------------------------------------------------------
+              _SectionHeading(label: 'دستیار Gemini Live', palette: p),
+              GlassCard(
+                palette: p,
+                padding: EdgeInsets.zero,
+                child: Column(
+                  children: [
+                    // Collapsible API Key Row
                     InkWell(
-                      borderRadius: BorderRadius.circular(10),
-                      onTap: () => setState(() => _showProxyField = !_showProxyField),
+                      borderRadius: const BorderRadius.vertical(top: Radius.circular(18)),
+                      onTap: () => setState(() => _showApiKeyEditor = !_showApiKeyEditor),
                       child: Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 4),
+                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
                         child: Row(
                           children: [
-                            Icon(Icons.lan_outlined, size: 15, color: p.textMuted),
-                            const SizedBox(width: 6),
-                            Text(
-                              'پراکسی محلی اختیاری (حالت Bypass VPN)',
-                              style: TextStyle(color: p.textMuted, fontSize: 12, fontWeight: FontWeight.w600),
+                            Expanded(
+                              child: Text(
+                                'کلید API جمنای',
+                                style: TextStyle(
+                                  color: p.textPrimary,
+                                  fontSize: 13.5,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
                             ),
-                            const Spacer(),
+                            Text(
+                              hasApiKey ? 'تنظیم شده ••••' : 'تنظیم نشده',
+                              style: TextStyle(
+                                color: hasApiKey ? p.textSecondary : p.warn,
+                                fontSize: 12.5,
+                              ),
+                            ),
+                            const SizedBox(width: 4),
                             Icon(
-                              _showProxyField ? Icons.keyboard_arrow_up_rounded : Icons.keyboard_arrow_down_rounded,
-                              size: 18,
+                              _showApiKeyEditor
+                                  ? Icons.keyboard_arrow_up_rounded
+                                  : Icons.chevron_left_rounded,
+                              size: 19,
                               color: p.textMuted,
                             ),
                           ],
                         ),
                       ),
                     ),
-                    if (_showProxyField) ...[
-                      const SizedBox(height: 8),
-                      TextField(
-                        controller: _proxyCtrl,
-                        textDirection: TextDirection.ltr,
-                        onSubmitted: (v) => c.updateGeminiSettings(proxyUrl: v),
-                        decoration: const InputDecoration(
-                          hintText: '127.0.0.1:10809',
-                          isDense: true,
+                    if (_showApiKeyEditor) ...[
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 0, 16, 14),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: TextField(
+                                controller: _apiKeyCtrl,
+                                textDirection: TextDirection.ltr,
+                                obscureText: _obscureKey,
+                                decoration: InputDecoration(
+                                  hintText: 'AIza...',
+                                  isDense: true,
+                                  suffixIcon: IconButton(
+                                    onPressed: () => setState(() => _obscureKey = !_obscureKey),
+                                    icon: Icon(
+                                      _obscureKey
+                                          ? Icons.visibility_off_outlined
+                                          : Icons.visibility_outlined,
+                                      size: 18,
+                                      color: p.textMuted,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            PrimaryGlowButton(
+                              palette: p,
+                              fullWidth: false,
+                              height: 44,
+                              radius: 12,
+                              label: 'ذخیره',
+                              onPressed: () async {
+                                final messenger = ScaffoldMessenger.of(context);
+                                await c.updateGeminiSettings(
+                                  apiKey: _apiKeyCtrl.text,
+                                  proxyUrl: _proxyCtrl.text,
+                                );
+                                if (mounted) {
+                                  setState(() => _showApiKeyEditor = false);
+                                  messenger.showSnackBar(
+                                    const SnackBar(
+                                      content: Text('✓ کلید API امن در Android Keystore ذخیره شد.'),
+                                    ),
+                                  );
+                                }
+                              },
+                            ),
+                          ],
                         ),
                       ),
                     ],
+                    Divider(height: 1, indent: 16, endIndent: 16, color: p.hairline),
+
+                    _GroupedNavRow(
+                      palette: p,
+                      label: 'مدل Gemini Live',
+                      value: s.geminiModel,
+                      onTap: () => _pickModel(c, p),
+                    ),
+                    Divider(height: 1, indent: 16, endIndent: 16, color: p.hairline),
+
+                    _GroupedNavRow(
+                      palette: p,
+                      label: 'صدای دستیار',
+                      value: s.geminiVoice,
+                      onTap: () => _pickVoice(c, p),
+                    ),
+                    Divider(height: 1, indent: 16, endIndent: 16, color: p.hairline),
+
+                    _GroupedNavRow(
+                      palette: p,
+                      label: 'سطح تفکر در آزمون',
+                      value: s.geminiThinkingLevel,
+                      onTap: () => _pickThinking(c, p),
+                    ),
+                    Divider(height: 1, indent: 16, endIndent: 16, color: p.hairline),
+
+                    _GroupedSwitchRow(
+                      palette: p,
+                      label: 'الزام عبور از VPN (${c.vpnStatus.viaVpn ? 'متصل' : 'مستقیم'})',
+                      value: s.geminiRequireVpn,
+                      onChanged: (v) => c.updateGeminiSettings(requireVpn: v),
+                    ),
+                    Divider(height: 1, indent: 16, endIndent: 16, color: p.hairline),
+
+                    InkWell(
+                      borderRadius: const BorderRadius.vertical(bottom: Radius.circular(18)),
+                      onTap: () => setState(() => _showProxyField = !_showProxyField),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                'پراکسی محلی (Bypass VPN)',
+                                style: TextStyle(
+                                  color: p.textPrimary,
+                                  fontSize: 13.5,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ),
+                            Text(
+                              _proxyCtrl.text.trim().isNotEmpty ? _proxyCtrl.text.trim() : 'اختیاری',
+                              style: TextStyle(color: p.textMuted, fontSize: 12),
+                            ),
+                            const SizedBox(width: 4),
+                            Icon(
+                              _showProxyField
+                                  ? Icons.keyboard_arrow_up_rounded
+                                  : Icons.chevron_left_rounded,
+                              size: 19,
+                              color: p.textMuted,
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                    if (_showProxyField)
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 0, 16, 14),
+                        child: TextField(
+                          controller: _proxyCtrl,
+                          textDirection: TextDirection.ltr,
+                          onSubmitted: (v) => c.updateGeminiSettings(proxyUrl: v),
+                          decoration: const InputDecoration(
+                            hintText: '127.0.0.1:10809',
+                            isDense: true,
+                          ),
+                        ),
+                      ),
                   ],
                 ),
               ),
 
-              const SizedBox(height: 12),
+              const SizedBox(height: 18),
 
-              // Compact Version Footer
               Center(
                 child: Text(
                   '$appNameFa • نسخه اندروید ${toPersianDigits(appVersion)}',
@@ -506,6 +703,199 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ),
         ),
       ],
+    );
+  }
+}
+
+class _SectionHeading extends StatelessWidget {
+  const _SectionHeading({required this.label, required this.palette});
+
+  final String label;
+  final AppPalette palette;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(4, 0, 4, 9),
+      child: Text(
+        label,
+        style: TextStyle(
+          color: palette.textSecondary,
+          fontSize: 12.5,
+          fontWeight: FontWeight.w700,
+        ),
+      ),
+    );
+  }
+}
+
+class _GroupedSwitchRow extends StatelessWidget {
+  const _GroupedSwitchRow({
+    required this.palette,
+    required this.label,
+    required this.value,
+    required this.onChanged,
+  });
+
+  final AppPalette palette;
+  final String label;
+  final bool value;
+  final ValueChanged<bool> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+      child: Row(
+        children: [
+          Expanded(
+            child: Text(
+              label,
+              style: TextStyle(
+                color: palette.textPrimary,
+                fontSize: 13.5,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ),
+          const SizedBox(width: 12),
+          MinimalSwitch(palette: palette, value: value, onChanged: onChanged),
+        ],
+      ),
+    );
+  }
+}
+
+class _GroupedNavRow extends StatelessWidget {
+  const _GroupedNavRow({
+    required this.palette,
+    required this.label,
+    required this.value,
+    required this.onTap,
+  });
+
+  final AppPalette palette;
+  final String label;
+  final String value;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      onTap: () {
+        HapticFeedback.selectionClick();
+        onTap();
+      },
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+        child: Row(
+          children: [
+            Expanded(
+              child: Text(
+                label,
+                style: TextStyle(
+                  color: palette.textPrimary,
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+            Flexible(
+              child: Text(
+                value,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(color: palette.textSecondary, fontSize: 12.5),
+              ),
+            ),
+            const SizedBox(width: 4),
+            Icon(Icons.chevron_left_rounded, size: 19, color: palette.textMuted),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _ColorSwatchCircle extends StatelessWidget {
+  const _ColorSwatchCircle({
+    required this.color,
+    required this.selected,
+    required this.ringColor,
+    required this.tooltip,
+    required this.onTap,
+  });
+
+  final Color color;
+  final bool selected;
+  final Color ringColor;
+  final String tooltip;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Tooltip(
+      message: tooltip,
+      child: GestureDetector(
+        onTap: () {
+          HapticFeedback.selectionClick();
+          onTap();
+        },
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 160),
+          width: 28,
+          height: 28,
+          padding: const EdgeInsets.all(2.5),
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            border: Border.all(
+              color: selected ? ringColor : Colors.transparent,
+              width: 1.8,
+            ),
+          ),
+          child: Container(
+            decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _TextStepButton extends StatelessWidget {
+  const _TextStepButton({
+    required this.label,
+    required this.palette,
+    required this.onTap,
+  });
+
+  final String label;
+  final AppPalette palette;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      borderRadius: BorderRadius.circular(8),
+      onTap: () {
+        HapticFeedback.selectionClick();
+        onTap();
+      },
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+        child: Directionality(
+          textDirection: TextDirection.ltr,
+          child: Text(
+            label,
+            style: TextStyle(
+              color: palette.textPrimary,
+              fontSize: 13.5,
+              fontWeight: FontWeight.w800,
+            ),
+          ),
+        ),
+      ),
     );
   }
 }
@@ -529,12 +919,16 @@ class _CompactPermRow extends StatelessWidget {
   Widget build(BuildContext context) {
     return Row(
       children: [
-        Icon(icon, size: 19, color: granted ? palette.success : palette.accent),
+        Icon(icon, size: 18, color: granted ? palette.success : palette.accent),
         const SizedBox(width: 9),
         Expanded(
           child: Text(
             label,
-            style: TextStyle(color: palette.textPrimary, fontSize: 13, fontWeight: FontWeight.w600),
+            style: TextStyle(
+              color: palette.textPrimary,
+              fontSize: 12.5,
+              fontWeight: FontWeight.w600,
+            ),
           ),
         ),
         const SizedBox(width: 8),
@@ -549,97 +943,11 @@ class _CompactPermRow extends StatelessWidget {
           PrimaryGlowButton(
             palette: palette,
             fullWidth: false,
-            height: 32,
+            height: 30,
             radius: 999,
             label: 'فعال‌سازی',
             onPressed: onAction,
           ),
-      ],
-    );
-  }
-}
-
-class _ColorAccentPill extends StatelessWidget {
-  const _ColorAccentPill({
-    required this.palette,
-    required this.dotColor,
-    required this.label,
-    required this.selected,
-    required this.onTap,
-  });
-
-  final AppPalette palette;
-  final Color dotColor;
-  final String label;
-  final bool selected;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    return GestureDetector(
-      onTap: () {
-        HapticFeedback.selectionClick();
-        onTap();
-      },
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 170),
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-        decoration: BoxDecoration(
-          color: selected ? palette.accentBg : palette.inputBg,
-          borderRadius: BorderRadius.circular(999),
-          border: Border.all(
-            color: selected ? palette.accent : palette.cardBorder,
-            width: selected ? 1.4 : 1,
-          ),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Container(
-              width: 10,
-              height: 10,
-              decoration: BoxDecoration(color: dotColor, shape: BoxShape.circle),
-            ),
-            const SizedBox(width: 7),
-            Text(
-              label,
-              style: TextStyle(
-                color: selected ? palette.accentSoft : palette.textSecondary,
-                fontSize: 12.5,
-                fontWeight: selected ? FontWeight.w800 : FontWeight.w600,
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _CompactSwitchRow extends StatelessWidget {
-  const _CompactSwitchRow({
-    required this.palette,
-    required this.label,
-    required this.value,
-    required this.onChanged,
-  });
-
-  final AppPalette palette;
-  final String label;
-  final bool value;
-  final ValueChanged<bool> onChanged;
-
-  @override
-  Widget build(BuildContext context) {
-    return Row(
-      children: [
-        Expanded(
-          child: Text(
-            label,
-            style: TextStyle(color: palette.textSecondary, fontSize: 13, fontWeight: FontWeight.w600),
-          ),
-        ),
-        Switch(value: value, onChanged: onChanged),
       ],
     );
   }

@@ -337,4 +337,223 @@ class AndroidPlatformService {
       return false;
     }
   }
+
+  // ---- Shared Class Media (PDF, Live VoIP Voice, Live Screen Share, Gallery) ----
+
+  Future<({bool ok, int pageCount, String error})> openPdfDocument(
+    String docId,
+    Uint8List bytes,
+  ) async {
+    if (!isAndroid) {
+      return (ok: false, pageCount: 0, error: 'PDF renderer requires Android');
+    }
+    try {
+      final res = await _method.invokeMethod<Map<dynamic, dynamic>>('openPdfDocument', {
+        'docId': docId,
+        'bytes': bytes,
+      });
+      if (res != null && res['ok'] == true) {
+        return (
+          ok: true,
+          pageCount: (res['pageCount'] as num?)?.toInt() ?? 0,
+          error: '',
+        );
+      }
+      return (ok: false, pageCount: 0, error: (res?['error'] ?? 'unknown').toString());
+    } catch (e) {
+      return (ok: false, pageCount: 0, error: '$e');
+    }
+  }
+
+  Future<({bool ok, Uint8List bytes, int width, int height, int pageNum, int pageCount, String error})>
+      renderPdfPage(
+    String docId,
+    int pageNum, {
+    int maxWidth = 1440,
+  }) async {
+    if (!isAndroid) {
+      return (
+        ok: false,
+        bytes: Uint8List(0),
+        width: 0,
+        height: 0,
+        pageNum: pageNum,
+        pageCount: 0,
+        error: 'PDF renderer requires Android',
+      );
+    }
+    try {
+      final res = await _method.invokeMethod<Map<dynamic, dynamic>>('renderPdfPage', {
+        'docId': docId,
+        'pageNum': pageNum,
+        'maxWidth': maxWidth,
+      });
+      if (res != null && res['ok'] == true && res['pngBytes'] is Uint8List) {
+        return (
+          ok: true,
+          bytes: res['pngBytes'] as Uint8List,
+          width: (res['width'] as num?)?.toInt() ?? 0,
+          height: (res['height'] as num?)?.toInt() ?? 0,
+          pageNum: (res['pageNum'] as num?)?.toInt() ?? pageNum,
+          pageCount: (res['pageCount'] as num?)?.toInt() ?? 0,
+          error: '',
+        );
+      }
+      return (
+        ok: false,
+        bytes: Uint8List(0),
+        width: 0,
+        height: 0,
+        pageNum: pageNum,
+        pageCount: 0,
+        error: (res?['error'] ?? 'render failed').toString(),
+      );
+    } catch (e) {
+      return (
+        ok: false,
+        bytes: Uint8List(0),
+        width: 0,
+        height: 0,
+        pageNum: pageNum,
+        pageCount: 0,
+        error: '$e',
+      );
+    }
+  }
+
+  Future<void> closePdfDocument(String docId) async {
+    if (!isAndroid) return;
+    try {
+      await _method.invokeMethod<bool>('closePdfDocument', {'docId': docId});
+    } catch (_) {}
+  }
+
+  Future<void> configureClassVoice({
+    bool? muted,
+    double? volume,
+    String? activeAccountId,
+    bool? activeAccountOnly,
+  }) async {
+    if (!isAndroid) return;
+    try {
+      await _method.invokeMethod<bool>('configureClassVoice', {
+        'muted': ?muted,
+        'volume': ?volume,
+        'activeAccountId': ?activeAccountId,
+        'activeAccountOnly': ?activeAccountOnly,
+      });
+    } catch (_) {}
+  }
+
+  Future<String> feedClassAudioPacket({
+    required String accountId,
+    required String speakerKey,
+    required String speakerName,
+    required Uint8List payload,
+  }) async {
+    if (!isAndroid || payload.isEmpty) return '';
+    try {
+      return (await _method.invokeMethod<String>('feedClassAudioPacket', {
+            'accountId': accountId,
+            'speakerKey': speakerKey,
+            'speakerName': speakerName,
+            'payload': payload,
+          })) ??
+          '';
+    } catch (_) {
+      return '';
+    }
+  }
+
+  Future<void> removeClassVoiceSpeaker(String accountId, String speakerKey) async {
+    if (!isAndroid) return;
+    try {
+      await _method.invokeMethod<bool>('removeClassVoiceSpeaker', {
+        'accountId': accountId,
+        'speakerKey': speakerKey,
+      });
+    } catch (_) {}
+  }
+
+  Future<void> clearClassVoiceAccount(String accountId) async {
+    if (!isAndroid) return;
+    try {
+      await _method.invokeMethod<bool>('clearClassVoiceAccount', {
+        'accountId': accountId,
+      });
+    } catch (_) {}
+  }
+
+  Future<({bool ok, Uint8List jpegBytes, int width, int height, String codec})> feedClassVideoPacket({
+    required String streamKey,
+    required Uint8List payload,
+    int maxWidth = 1440,
+  }) async {
+    if (!isAndroid || payload.isEmpty) {
+      return (ok: false, jpegBytes: Uint8List(0), width: 0, height: 0, codec: '');
+    }
+    try {
+      final res = await _method.invokeMethod<Map<dynamic, dynamic>>('feedClassVideoPacket', {
+        'streamKey': streamKey,
+        'payload': payload,
+        'maxWidth': maxWidth,
+      });
+      if (res != null && res['ok'] == true && res['jpegBytes'] is Uint8List) {
+        return (
+          ok: true,
+          jpegBytes: res['jpegBytes'] as Uint8List,
+          width: (res['width'] as num?)?.toInt() ?? 0,
+          height: (res['height'] as num?)?.toInt() ?? 0,
+          codec: (res['codec'] ?? '').toString(),
+        );
+      }
+    } catch (_) {}
+    return (ok: false, jpegBytes: Uint8List(0), width: 0, height: 0, codec: '');
+  }
+
+  Future<void> closeClassVideoStream(String streamKey) async {
+    if (!isAndroid) return;
+    try {
+      await _method.invokeMethod<bool>('closeClassVideoStream', {'streamKey': streamKey});
+    } catch (_) {}
+  }
+
+  Future<({bool ok, String path, String error})> saveImageToGallery({
+    required Uint8List bytes,
+    required String fileName,
+    String mimeType = 'image/png',
+  }) async {
+    if (!isAndroid) return (ok: true, path: 'preview/$fileName', error: '');
+    try {
+      final res = await _method.invokeMethod<Map<dynamic, dynamic>>('saveImageToGallery', {
+        'bytes': bytes,
+        'fileName': fileName,
+        'mimeType': mimeType,
+      });
+      if (res != null && res['ok'] == true) {
+        return (ok: true, path: (res['path'] ?? '').toString(), error: '');
+      }
+      return (ok: false, path: '', error: (res?['error'] ?? 'خطا در ذخیره').toString());
+    } catch (e) {
+      return (ok: false, path: '', error: '$e');
+    }
+  }
+
+  Future<bool> shareImageFile({
+    required Uint8List bytes,
+    required String fileName,
+    String mimeType = 'image/png',
+  }) async {
+    if (!isAndroid) return true;
+    try {
+      return (await _method.invokeMethod<bool>('shareImageFile', {
+            'bytes': bytes,
+            'fileName': fileName,
+            'mimeType': mimeType,
+          })) ??
+          false;
+    } catch (_) {
+      return false;
+    }
+  }
 }

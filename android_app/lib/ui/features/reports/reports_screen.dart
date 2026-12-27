@@ -6,8 +6,9 @@ import '../../core/app_controller.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/widgets/glass_widgets.dart';
 
-/// Screen 7: Bot & Class Attendance Reports with big golden KPI tiles,
-/// account bottom-sheet filter, export sheet (TXT/JSON), and crisp session cards.
+/// Screen 8: Bot & Attendance Reports — Obsidian Calm & Solar Gold minimalist redesign.
+/// Features borderless header, single-row search + account filter, unified 3-column KPI strip
+/// with vertical hairlines, and grouped chronological session list with clean inline metadata.
 class ReportsScreen extends StatefulWidget {
   const ReportsScreen({
     super.key,
@@ -83,7 +84,8 @@ class _ReportsScreenState extends State<ReportsScreen> {
       if (_accountFilter.isNotEmpty && s.accountId != _accountFilter) return false;
       if (_search.trim().isNotEmpty) {
         final q = _search.trim().toLowerCase();
-        final hay = '${s.displayTitle} ${s.accountLabel} ${s.jalaliFull} ${s.roomTitle}'.toLowerCase();
+        final hay =
+            '${s.displayTitle} ${s.accountLabel} ${s.jalaliFull} ${s.roomTitle}'.toLowerCase();
         if (!hay.contains(q)) return false;
       }
       return true;
@@ -101,55 +103,64 @@ class _ReportsScreenState extends State<ReportsScreen> {
 
     return Column(
       children: [
-        // 1. Clean Purpose-Built Header (zero title truncation even at 320px)
+        // 1. Borderless Header
         Padding(
-          padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
+          padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
           child: Row(
             children: [
               FrostedIconButton(
                 palette: p,
+                bare: true,
                 icon: Icons.arrow_forward_rounded,
                 tooltip: 'بازگشت',
-                size: 40,
+                size: 38,
                 onTap: widget.onBack,
               ),
-              const SizedBox(width: 10),
-              BrandLogoBadge(palette: p, size: 36),
-              const SizedBox(width: 9),
+              const SizedBox(width: 6),
               Expanded(
                 child: Text(
-                  'گزارشات ربات',
+                  'گزارشات حضور و ربات',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: TextStyle(color: p.textPrimary, fontSize: 17, fontWeight: FontWeight.w800),
+                  style: TextStyle(
+                    color: p.textPrimary,
+                    fontSize: 17,
+                    fontWeight: FontWeight.w800,
+                  ),
                 ),
               ),
-              GlassPillButton(
+              const SizedBox(width: 8),
+              FrostedIconButton(
                 palette: p,
-                height: 36,
-                label: 'خروجی',
                 icon: Icons.ios_share_rounded,
-                onPressed: filtered.isEmpty ? null : () => _showExportSheet(c, p, filtered),
+                tooltip: 'خروجی و اشتراک‌گذاری گزارشات',
+                size: 38,
+                onTap: () {
+                  if (filtered.isEmpty) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(content: Text('هنوز گزارشی برای خروجی ثبت نشده است.')),
+                    );
+                  } else {
+                    _showExportSheet(c, p, filtered);
+                  }
+                },
               ),
             ],
           ),
         ),
 
-        // 2. Search + Account Filter Row
+        // 2. Clean Search + Account Filter Row
         Padding(
-          padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 14),
           child: Row(
             children: [
               Expanded(
                 child: TextField(
                   onChanged: (v) => setState(() => _search = v),
                   decoration: InputDecoration(
-                    hintText: 'جستجو در کلاس‌ها یا تاریخ...',
-                    prefixIcon: Icon(Icons.search_rounded, size: 20, color: p.textMuted),
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(14),
-                      borderSide: BorderSide(color: p.cardBorder),
-                    ),
+                    hintText: 'جستجو در کلاس یا تاریخ...',
+                    fillColor: p.cardBg,
+                    prefixIcon: Icon(Icons.search_rounded, size: 19, color: p.textMuted),
                     isDense: true,
                   ),
                 ),
@@ -158,7 +169,8 @@ class _ReportsScreenState extends State<ReportsScreen> {
               GlassPillButton(
                 palette: p,
                 height: 44,
-                radius: 14,
+                radius: 13,
+                bgColor: p.cardBg,
                 active: _accountFilter.isNotEmpty,
                 label: filterLabel,
                 icon: Icons.keyboard_arrow_down_rounded,
@@ -168,86 +180,95 @@ class _ReportsScreenState extends State<ReportsScreen> {
           ),
         ),
 
-        // 3. 2x2 Big-Gold KPI Grid + Session Cards
+        // 3. Unified 3-Column KPI Strip + Grouped Sessions List
         Expanded(
-          child: ListView.builder(
-            padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
-            itemCount: filtered.length + 1,
-            itemBuilder: (ctx, idx) {
-              if (idx == 0) {
-                return Column(
-                  children: [
-                    Row(
-                      children: [
-                        Expanded(
-                          child: _HeroKpiCard(
-                            palette: p,
-                            value: '${toPersianDigits(stats.totalSessions)} جلسه',
-                            label: 'کل کلاس‌ها',
-                            icon: Icons.calendar_today_rounded,
-                          ),
-                        ),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: _HeroKpiCard(
-                            palette: p,
-                            value: durationHero,
-                            label: 'مدت حضور',
-                            icon: Icons.schedule_rounded,
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 10),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: _HeroKpiCard(
-                            palette: p,
-                            value: '${toPersianDigits(stats.botMsgs)} پیام',
-                            label: 'ارسالی ربات',
-                            icon: Icons.smart_toy_outlined,
-                          ),
-                        ),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: _HeroKpiCard(
-                            palette: p,
-                            value: '${toPersianDigits(c.allRuntimes.length)} اکانت',
-                            label: 'اکانت فعال',
-                            icon: Icons.people_outline_rounded,
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 16),
-                    if (filtered.isEmpty)
-                      GlassCard(
-                        palette: p,
-                        padding: const EdgeInsets.all(22),
-                        child: Text(
-                          'هنوز جلسه‌ای ثبت نشده است. به‌محض اتصال به کلاس، حضور و پیام‌های ربات به‌صورت خودکار اینجا ثبت می‌شوند.',
-                          textAlign: TextAlign.center,
-                          style: TextStyle(color: p.textSecondary, fontSize: 12.5, height: 1.55),
+          child: ListView(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 28),
+            children: [
+              GlassCard(
+                palette: p,
+                padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 8),
+                child: IntrinsicHeight(
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: _KpiColumn(
+                          value: toPersianDigits(stats.totalSessions),
+                          label: 'جلسه حضور',
+                          valueColor: p.accent,
+                          labelColor: p.textMuted,
                         ),
                       ),
-                  ],
-                );
-              }
-
-              final s = filtered[idx - 1];
-              return Padding(
-                padding: const EdgeInsets.only(bottom: 10),
-                child: _ReportSessionCard(
-                  session: s,
-                  palette: p,
-                  onDelete: () {
-                    c.reportsRepo.deleteSession(s.id);
-                    setState(() {});
-                  },
+                      VerticalDivider(width: 1, thickness: 1, color: p.hairline),
+                      Expanded(
+                        child: _KpiColumn(
+                          value: durationHero,
+                          label: 'مدت کلاس‌ها',
+                          valueColor: p.textPrimary,
+                          labelColor: p.textMuted,
+                        ),
+                      ),
+                      VerticalDivider(width: 1, thickness: 1, color: p.hairline),
+                      Expanded(
+                        child: _KpiColumn(
+                          value: toPersianDigits(stats.botMsgs),
+                          label: 'پیام ربات',
+                          valueColor: p.textPrimary,
+                          labelColor: p.textMuted,
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
-              );
-            },
+              ),
+
+              const SizedBox(height: 20),
+
+              Text(
+                'جلسات اخیر',
+                style: TextStyle(
+                  color: p.textSecondary,
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const SizedBox(height: 10),
+
+              if (filtered.isEmpty)
+                GlassCard(
+                  palette: p,
+                  padding: const EdgeInsets.all(22),
+                  child: Text(
+                    'هنوز جلسه‌ای ثبت نشده است. به‌محض اتصال به کلاس، حضور و پیام‌های ربات به‌صورت خودکار اینجا ثبت می‌شوند.',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(color: p.textSecondary, fontSize: 12.5, height: 1.55),
+                  ),
+                )
+              else
+                GlassCard(
+                  palette: p,
+                  padding: EdgeInsets.zero,
+                  child: Column(
+                    children: List.generate(filtered.length, (i) {
+                      final s = filtered[i];
+                      return Column(
+                        children: [
+                          if (i > 0)
+                            Divider(height: 1, indent: 16, endIndent: 16, color: p.hairline),
+                          _GroupedSessionRow(
+                            session: s,
+                            palette: p,
+                            onDelete: () {
+                              c.reportsRepo.deleteSession(s.id);
+                              setState(() {});
+                            },
+                          ),
+                        ],
+                      );
+                    }),
+                  ),
+                ),
+            ],
           ),
         ),
       ],
@@ -255,47 +276,44 @@ class _ReportsScreenState extends State<ReportsScreen> {
   }
 }
 
-class _HeroKpiCard extends StatelessWidget {
-  const _HeroKpiCard({
-    required this.palette,
+class _KpiColumn extends StatelessWidget {
+  const _KpiColumn({
     required this.value,
     required this.label,
-    required this.icon,
+    required this.valueColor,
+    required this.labelColor,
   });
 
-  final AppPalette palette;
   final String value;
   final String label;
-  final IconData icon;
+  final Color valueColor;
+  final Color labelColor;
 
   @override
   Widget build(BuildContext context) {
-    return GlassCard(
-      palette: palette,
-      radius: 18,
-      padding: const EdgeInsets.all(14),
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 6),
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
         children: [
-          Align(
-            alignment: AlignmentDirectional.centerEnd,
-            child: Icon(icon, size: 20, color: palette.textMuted),
-          ),
-          const SizedBox(height: 8),
-          Text(
-            value,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-              color: palette.accent,
-              fontSize: 21,
-              fontWeight: FontWeight.w800,
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(
+              value,
+              maxLines: 1,
+              style: TextStyle(
+                color: valueColor,
+                fontSize: 21,
+                fontWeight: FontWeight.w800,
+              ),
             ),
           ),
-          const SizedBox(height: 2),
+          const SizedBox(height: 4),
           Text(
             label,
-            style: TextStyle(color: palette.textSecondary, fontSize: 12, fontWeight: FontWeight.w600),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(color: labelColor, fontSize: 11.5, fontWeight: FontWeight.w600),
           ),
         ],
       ),
@@ -303,8 +321,8 @@ class _HeroKpiCard extends StatelessWidget {
   }
 }
 
-class _ReportSessionCard extends StatelessWidget {
-  const _ReportSessionCard({
+class _GroupedSessionRow extends StatelessWidget {
+  const _GroupedSessionRow({
     required this.session,
     required this.palette,
     required this.onDelete,
@@ -317,92 +335,92 @@ class _ReportSessionCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final isActive = session.status == 'active';
+    final isAuto = session.entryMode == 'auto';
     final nowEp = DateTime.now().toUtc().millisecondsSinceEpoch / 1000.0;
     final durSecs = isActive
         ? (nowEp - session.joinEpochSec).clamp(0.0, 86400.0)
         : (session.durationSecs ?? 0.0);
     final durMins = (durSecs / 60).round();
 
+    final joinShort = session.joinTime.length >= 5 ? session.joinTime.substring(0, 5) : session.joinTime;
+    final leaveShort =
+        session.leaveTime.length >= 5 ? session.leaveTime.substring(0, 5) : '';
+    final timeRange = leaveShort.isNotEmpty
+        ? '${toPersianDigits(joinShort)} تا ${toPersianDigits(leaveShort)}'
+        : toPersianDigits(joinShort);
+    final durText = isActive ? 'در حال برگزاری' : '${toPersianDigits(durMins)} دقیقه';
+
     final hasGreeting = session.sentMessages.any((m) => m.kind == 'greeting');
     final repeatMsgs = session.sentMessages.where((m) => m.kind == 'auto_repeat').length;
 
-    return GlassCard(
-      palette: palette,
-      radius: 18,
-      padding: const EdgeInsets.all(14),
-      borderColor: isActive ? palette.successBorder : null,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+    final metaParts = <String>[
+      session.accountLabel.isNotEmpty ? session.accountLabel : 'اکانت ۱',
+      isAuto ? 'ورود خودکار' : 'ورود دستی',
+      if (hasGreeting) 'پیام ورود',
+      if (repeatMsgs > 0) '${toPersianDigits(repeatMsgs)} تکرار خودکار',
+    ];
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+      child: Row(
         children: [
-          Row(
-            children: [
-              StatusPill(
-                label: session.accountLabel.isNotEmpty ? session.accountLabel : 'اکانت ۱',
-                color: palette.success,
-                bgColor: palette.successBg,
-                showDot: true,
-                compact: true,
-              ),
-              const Spacer(),
-              StatusPill(
-                label: isActive ? 'در حال برگزاری' : '${toPersianDigits(durMins)} دقیقه',
-                color: isActive ? palette.success : palette.textSecondary,
-                bgColor: isActive ? palette.successBg : palette.inputBg,
-                compact: true,
-              ),
-              if (!isActive) ...[
-                const SizedBox(width: 4),
-                InkWell(
-                  borderRadius: BorderRadius.circular(8),
-                  onTap: onDelete,
-                  child: Padding(
-                    padding: const EdgeInsets.all(4),
-                    child: Icon(Icons.delete_outline_rounded, size: 17, color: palette.textMuted),
-                  ),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    if (isAuto || isActive) ...[
+                      Container(
+                        width: 7,
+                        height: 7,
+                        decoration: BoxDecoration(
+                          color: palette.success,
+                          shape: BoxShape.circle,
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                    ],
+                    Expanded(
+                      child: Text(
+                        session.displayTitle,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: palette.textPrimary,
+                          fontSize: 14.5,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
-              ],
-            ],
-          ),
-          const SizedBox(height: 9),
-          Text(
-            session.displayTitle,
-            style: TextStyle(color: palette.textPrimary, fontSize: 15.5, fontWeight: FontWeight.w800),
-          ),
-          const SizedBox(height: 5),
-          Row(
-            children: [
-              Icon(Icons.event_rounded, size: 14, color: palette.textMuted),
-              const SizedBox(width: 5),
-              Expanded(
-                child: Text(
-                  '${session.jalaliFull}  •  ${toPersianDigits(session.joinTime.substring(0, 5))}'
-                  '${session.leaveTime.length >= 5 ? ' تا ${toPersianDigits(session.leaveTime.substring(0, 5))}' : ''}',
+                const SizedBox(height: 5),
+                Text(
+                  '${session.jalaliFull}  •  $timeRange  •  $durText',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                   style: TextStyle(color: palette.textSecondary, fontSize: 12),
                 ),
-              ),
-            ],
-          ),
-          if (hasGreeting || repeatMsgs > 0) ...[
-            const SizedBox(height: 10),
-            Wrap(
-              spacing: 8,
-              runSpacing: 6,
-              children: [
-                if (hasGreeting)
-                  StatusPill(
-                    label: 'پیام ورود ✓',
-                    color: palette.success,
-                    bgColor: palette.successBg,
-                    compact: true,
-                  ),
-                if (repeatMsgs > 0)
-                  StatusPill(
-                    label: '${toPersianDigits(repeatMsgs)} تکرار خودکار',
-                    color: palette.accentSoft,
-                    bgColor: palette.accentBg,
-                    compact: true,
-                  ),
+                const SizedBox(height: 4),
+                Text(
+                  metaParts.join('  •  '),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(color: palette.textMuted, fontSize: 11.5),
+                ),
               ],
+            ),
+          ),
+          if (!isActive) ...[
+            const SizedBox(width: 8),
+            InkWell(
+              borderRadius: BorderRadius.circular(8),
+              onTap: onDelete,
+              child: Padding(
+                padding: const EdgeInsets.all(6),
+                child: Icon(Icons.delete_outline_rounded, size: 18, color: palette.textMuted),
+              ),
             ),
           ],
         ],
