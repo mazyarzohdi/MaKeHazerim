@@ -439,11 +439,11 @@ class WeeklyScheduleWidget(QWidget):
 
         w, h = self.width(), self.height()
         label_col_w = 66.0
-        pad_l = 12.0
+        pad_l = 18.0
         header_h = 26.0
         pad_b = 10.0
         grid_left = pad_l
-        grid_right = w - label_col_w - 6.0
+        grid_right = w - label_col_w - 10.0
         grid_w = max(120.0, grid_right - grid_left)
         grid_top = header_h
         grid_h = max(210.0, h - header_h - pad_b)
@@ -452,9 +452,10 @@ class WeeklyScheduleWidget(QWidget):
         lo_hr, hi_hr = self._hour_bounds()
         span_mins = float((hi_hr - lo_hr) * 60)
 
+        # Right-to-left (RTL) timeline: earliest hour starts on the right next to weekday names
         def x_for_min(total_min: float) -> float:
             frac = max(0.0, min(1.0, (total_min - lo_hr * 60.0) / span_mins))
-            return grid_left + frac * grid_w
+            return grid_right - frac * grid_w
 
         now_local = self._iran_now.astimezone(TEHRAN_TZ)
         today_iran = python_weekday_to_iran(now_local.weekday())
@@ -479,7 +480,7 @@ class WeeklyScheduleWidget(QWidget):
                 p.setPen(Qt.PenStyle.NoPen)
                 p.drawRoundedRect(row_rect, 7, 7)
 
-            lbl_rect = QRectF(grid_right + 4.0, ry, label_col_w - 4.0, row_h)
+            lbl_rect = QRectF(grid_right + 8.0, ry, label_col_w - 6.0, row_h)
             if d == today_iran:
                 p.setFont(day_bold)
                 p.setPen(QColor(t["accent_soft"]))
@@ -490,14 +491,17 @@ class WeeklyScheduleWidget(QWidget):
 
         step_hr = 2 if grid_w < 540 else 1
         p.setFont(hr_font)
+        last_label_x = float("inf")
         for hr in range(lo_hr, hi_hr + 1):
             x = x_for_min(hr * 60)
             p.setPen(QPen(grid_line_col, 1.0, Qt.PenStyle.DotLine))
             p.drawLine(QPointF(x, grid_top), QPointF(x, grid_top + grid_h))
-            if (hr - lo_hr) % step_hr == 0 or hr == hi_hr:
+            is_regular = (hr - lo_hr) % step_hr == 0
+            if (is_regular or hr == hi_hr) and abs(last_label_x - x) >= 26.0:
                 p.setPen(QColor(t["text_muted"]))
                 tr = QRectF(x - 18, 2, 36, header_h - 4)
                 p.drawText(tr, Qt.AlignmentFlag.AlignCenter, f"{hr:02d}")
+                last_label_x = x
 
         palette = SLOT_PALETTE_DARK if is_dark else SLOT_PALETTE_LIGHT
         self._hit_boxes.clear()
@@ -524,11 +528,15 @@ class WeeklyScheduleWidget(QWidget):
         for c in self._courses:
             fill_rgba, border_rgba = palette[color_map[c.course_id]]
             for s in c.slots:
-                x1 = x_for_min(s.start_total_mins)
-                x2 = x_for_min(s.end_total_mins)
-                bw = max(14.0, x2 - x1)
+                x_start = x_for_min(s.start_total_mins)
+                x_end = x_for_min(s.end_total_mins)
+                x_left = min(x_start, x_end)
+                x_right = max(x_start, x_end)
+                bw = max(14.0, x_right - x_left)
+                if (x_right - x_left) < bw:
+                    x_left = max(grid_left, x_right - bw)
                 ry = grid_top + s.weekday * row_h
-                brect = QRectF(x1 + 1.0, ry + 5.0, max(12.0, bw - 2.0), row_h - 10.0)
+                brect = QRectF(x_left + 1.0, ry + 5.0, max(12.0, bw - 2.0), row_h - 10.0)
 
                 is_live_now = (
                     c.course_id in self._active_ids
