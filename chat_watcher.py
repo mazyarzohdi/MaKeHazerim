@@ -145,9 +145,83 @@ _PERSIAN_NORM_MAP = str.maketrans({
     "ئ": "ی",
     "ك": "ک",
     "ة": "ه",
+    "أ": "ا",
+    "إ": "ا",
+    "۰": "0",
+    "۱": "1",
+    "۲": "2",
+    "۳": "3",
+    "۴": "4",
+    "۵": "5",
+    "۶": "6",
+    "۷": "7",
+    "۸": "8",
+    "۹": "9",
+    "٠": "0",
+    "١": "1",
+    "٢": "2",
+    "٣": "3",
+    "٤": "4",
+    "٥": "5",
+    "٦": "6",
+    "٧": "7",
+    "٨": "8",
+    "٩": "9",
+    "\u200c": " ",
     "\u200b": "",
     "\ufeff": "",
+    "\u0640": "",
 })
+
+_ARABIC_DIACRITICS_RE = re.compile(r"[\u064b-\u065f\u0670]")
+_EDGE_PUNCT_CHARS = ".,!؟?،؛;:-_~\"'`()[]{}«»"
+_ELONGATED_CHAR_RE = re.compile(r"([^\d\s])\1{2,}")
+_URL_RE = re.compile(r"https?://\S+|www\.\S+", re.IGNORECASE)
+
+_PERSIAN_NUMBER_WORDS: Dict[str, str] = {
+    "صفر": "0",
+    "یک": "1",
+    "يك": "1",
+    "دو": "2",
+    "سه": "3",
+    "چهار": "4",
+    "پنج": "5",
+    "شش": "6",
+    "شیش": "6",
+    "هفت": "7",
+    "هشت": "8",
+    "نه": "9",
+    "ده": "10",
+}
+
+_FA_ATTENDANCE_CUE_RE = re.compile(
+    r"(?:آنلاین|انلاین|حاضر|حضور|غیاب|صدا|هستید|هستین|هست|چت|بچه\s*ها|دانشجو)"
+)
+_FA_SEND_VERB_RE = re.compile(
+    r"(?:بفرست|ارسال|بنویس|بزن|بذار|بگذار|تایپ|بگ[وی]|ثبت|کامنت)"
+)
+_FA_NUM_PROMPT_RE = re.compile(
+    r"(?:عدد|شماره|رقم)\s*[\"«'(]?\s*(\d{1,4}|صفر|یک|دو|سه|چهار|پنج|شش|شیش|هفت|هشت|نه|ده)\s*[\"»')]?"
+)
+_FA_DIRECT_TOKEN_BEFORE_VERB_RE = re.compile(
+    r"(?:^|\s)[\"«']?(\d{1,4}|\+|حاضر|حاضرم|بله)[\"»']?\s*(?:رو|را)?\s*(?:بفرست|ارسال|بنویس|بزن|بذار|بگذار|تایپ|بگ)"
+)
+_FA_VERB_THEN_TOKEN_RE = re.compile(
+    r"(?:بفرست(?:ید|ین|ه)?|بنویس(?:ید|ین|ه)?|بزن(?:ید|ین|ه)?|بذار(?:ید|ین|ه)?|بگذار(?:ید|ین|ه)?|تایپ\s*کن(?:ید|ین|ه)?|بگ(?:ید|ین|وید))\s*[:：]?\s*[\"«']?(\d{1,4}|\+|حاضر|حاضرم|بله)[\"»']?(?:\s|$|[.!؟،])"
+)
+
+_EN_ATTENDANCE_CUE_RE = re.compile(
+    r"\b(?:online|here|present|attend(?:ance)?|class|chat|listen(?:ing)?|hear|alive|ready)\b",
+    re.IGNORECASE,
+)
+_EN_PROMPT_ACTION_RE = re.compile(
+    r"\b(?:put|type|send|write|enter|drop|post|comment|reply(?:\s+with)?)\s+"
+    r"(?:the\s+)?(?:number\s+|num\s+|no\.?\s+|#\s*)?"
+    r"[\"'«]?([0-9]{1,4}|present|here|yes|ok|\+)[\"'»]?(?:\s|$|[.,!?])",
+    re.IGNORECASE,
+)
+
+_PRIVILEGED_ROLES = {"owner", "host", "presenter"}
 
 
 def make_session_hash(host: str, path: str, session: str) -> str:
@@ -183,10 +257,60 @@ def format_countdown(seconds: float) -> str:
 
 
 def normalize_chat_text(text: str) -> str:
-    """Normalize whitespace and Arabic/Persian character variants for repeat matching."""
-    cleaned = text.translate(_PERSIAN_NORM_MAP).strip().lower()
+    """Normalize digits, whitespace, diacritics, and Arabic/Persian variants for repeat matching."""
+    cleaned = _ARABIC_DIACRITICS_RE.sub("", text.translate(_PERSIAN_NORM_MAP)).strip().lower()
     cleaned = re.sub(r"\s+", " ", cleaned)
+    stripped = cleaned.strip(_EDGE_PUNCT_CHARS).strip()
+    if stripped:
+        cleaned = stripped
+    # Collapse elongated non-digit letters (e.g. "بلهههه" -> "بله", "yessss" -> "yes")
+    cleaned = _ELONGATED_CHAR_RE.sub(r"\1", cleaned)
     return cleaned
+
+
+def _clean_reply_candidate(text: str) -> str:
+    """Return a clean, natural reply text without trailing spam punctuation."""
+    clean = re.sub(r"\s+", " ", text.strip())
+    stripped = clean.strip(_EDGE_PUNCT_CHARS).strip()
+    return (stripped or clean)[:1024]
+
+
+def detect_attendance_prompt(raw_text: str) -> Optional[str]:
+    """
+    Detect an explicit Persian or English attendance prompt in chat and extract the
+    requested reply token (e.g. "2" from "if u r online put number 2" or
+    "اگر آنلاین هستید عدد ۲ بفرستید"). Returns None if not a clear attendance prompt.
+    """
+    if not raw_text:
+        return None
+    text = raw_text.strip()
+    if not text or len(text) > 260 or _URL_RE.search(text):
+        return None
+
+    norm = _ARABIC_DIACRITICS_RE.sub("", text.translate(_PERSIAN_NORM_MAP)).strip()
+    norm = re.sub(r"\s+", " ", norm)
+
+    # 1) Persian explicit number prompt: "عدد ۲ بفرستید", "اگر آنلاین هستید عدد 2 بذارید"
+    if _FA_SEND_VERB_RE.search(norm) or _FA_ATTENDANCE_CUE_RE.search(norm):
+        m = _FA_NUM_PROMPT_RE.search(norm)
+        if m and (_FA_SEND_VERB_RE.search(norm) or _FA_ATTENDANCE_CUE_RE.search(norm)):
+            raw_tok = m.group(1).strip()
+            return _PERSIAN_NUMBER_WORDS.get(raw_tok, raw_tok)
+
+    # 2) Persian cue + send verb + short token: "اگر آنلاین هستید 2 بفرستید" / "حاضر بزنید"
+    if _FA_ATTENDANCE_CUE_RE.search(norm) and _FA_SEND_VERB_RE.search(norm):
+        m = _FA_DIRECT_TOKEN_BEFORE_VERB_RE.search(norm) or _FA_VERB_THEN_TOKEN_RE.search(norm)
+        if m:
+            raw_tok = m.group(1).strip()
+            return _PERSIAN_NUMBER_WORDS.get(raw_tok, raw_tok)
+
+    # 3) English attendance prompt: "if u r online put number 2", "type present if you're here"
+    if _EN_ATTENDANCE_CUE_RE.search(norm):
+        m = _EN_PROMPT_ACTION_RE.search(norm)
+        if m:
+            return m.group(1).strip()
+
+    return None
 
 
 class RepeatDetector:
@@ -205,8 +329,10 @@ class RepeatDetector:
         self.window_seconds = max(5.0, float(window_seconds))
         self.cooldown_seconds = max(0.0, float(cooldown_seconds))
         self.distinct_users = bool(distinct_users)
-        # (pod_id, norm_text) -> list of (timestamp, sender_key)
-        self._hits: Dict[Tuple[str, str], List[Tuple[float, str]]] = {}
+        # (pod_id, norm_text) -> list of (timestamp, sender_key, clean_variant)
+        self._hits: Dict[Tuple[str, str], List[Tuple[float, str, str]]] = {}
+        # (pod_id, norm_text) -> timestamp when the user already sent this message manually
+        self._self_sent: Dict[Tuple[str, str], float] = {}
         # Global timestamp of the last auto-sent message (blocks all auto-sends during cooldown)
         self._last_sent_at: Optional[float] = None
 
@@ -226,7 +352,102 @@ class RepeatDetector:
 
     def reset(self) -> None:
         self._hits.clear()
+        self._self_sent.clear()
         self._last_sent_at = None
+
+    def _prune_stale(self, ts: float) -> None:
+        cutoff = ts - self.window_seconds
+        if len(self._hits) > 64:
+            stale_keys = [
+                k for k, vals in self._hits.items()
+                if not vals or vals[-1][0] < cutoff
+            ]
+            for k in stale_keys:
+                self._hits.pop(k, None)
+        if self._self_sent:
+            self_cutoff = ts - max(self.window_seconds, self.cooldown_seconds)
+            stale_self = [k for k, t in self._self_sent.items() if t < self_cutoff]
+            for k in stale_self:
+                self._self_sent.pop(k, None)
+
+    def _in_cooldown(self, ts: float) -> bool:
+        return self._last_sent_at is not None and (ts - self._last_sent_at) < self.cooldown_seconds
+
+    def _already_self_sent(self, bucket: Tuple[str, str], ts: float) -> bool:
+        sent_at = self._self_sent.get(bucket)
+        if sent_at is None:
+            return False
+        suppress_window = max(self.window_seconds, self.cooldown_seconds)
+        return (ts - sent_at) < suppress_window
+
+    def mark_self_sent(
+        self,
+        pod_id: str,
+        raw_text: str,
+        now: Optional[float] = None,
+    ) -> None:
+        """Record a user-sent message so the bot won't send a duplicate for the same prompt."""
+        norm = normalize_chat_text(raw_text.strip())
+        if not norm:
+            return
+        ts = time.time() if now is None else now
+        bucket = (str(pod_id), norm)
+        self._self_sent[bucket] = ts
+        self._hits.pop(bucket, None)
+
+    def _pick_consensus_text(self, entries: List[Tuple[float, str, str]]) -> str:
+        """Pick the most frequent clean variant in the bucket (tie-break: shortest, latest)."""
+        counts: Dict[str, int] = {}
+        last_seen: Dict[str, float] = {}
+        for ts, _sender, variant in entries:
+            counts[variant] = counts.get(variant, 0) + 1
+            last_seen[variant] = ts
+        best = max(
+            counts.keys(),
+            key=lambda v: (counts[v], -len(v), last_seen[v]),
+        )
+        return best[:1024]
+
+    def seed_prompt(
+        self,
+        pod_id: str,
+        token: str,
+        sender_key: str,
+        is_privileged: bool = False,
+        now: Optional[float] = None,
+    ) -> Optional[str]:
+        """
+        Handle an attendance prompt token extracted from a chat message.
+        - If sender is host/presenter (is_privileged=True), trigger immediately.
+        - Otherwise, seed 1 vote so classmate replies confirm it faster without trusting trolls.
+        """
+        if not self.enabled:
+            return None
+        clean = _clean_reply_candidate(token)
+        if not clean:
+            return None
+        norm = normalize_chat_text(clean)
+        if not norm:
+            return None
+
+        ts = time.time() if now is None else now
+        self._prune_stale(ts)
+        bucket = (str(pod_id), norm)
+
+        if self._in_cooldown(ts) or self._already_self_sent(bucket, ts):
+            return None
+
+        if is_privileged:
+            self._hits.clear()
+            self._last_sent_at = ts
+            self._self_sent[bucket] = ts
+            return clean[:1024]
+
+        cutoff = ts - self.window_seconds
+        entries = [(t, s, v) for (t, s, v) in self._hits.get(bucket, []) if t >= cutoff]
+        entries.append((ts, f"prompt:{sender_key or 'unknown'}", clean))
+        self._hits[bucket] = entries
+        return None
 
     def record(
         self,
@@ -239,35 +460,38 @@ class RepeatDetector:
         if not self.enabled:
             return None
 
-        clean_text = raw_text.strip()
-        if not clean_text:
+        clean_text = _clean_reply_candidate(raw_text)
+        if not clean_text or _URL_RE.search(clean_text):
             return None
         norm = normalize_chat_text(clean_text)
         if not norm:
             return None
 
         ts = time.time() if now is None else now
+        self._prune_stale(ts)
         bucket = (str(pod_id), norm)
 
-        # Global cooldown: block both repeated and different messages after any auto-send
-        if self._last_sent_at is not None and (ts - self._last_sent_at) < self.cooldown_seconds:
+        # Global cooldown or user already answered this prompt manually
+        if self._in_cooldown(ts) or self._already_self_sent(bucket, ts):
             return None
 
         # Prune expired hits
         cutoff = ts - self.window_seconds
-        entries = [(t, s) for (t, s) in self._hits.get(bucket, []) if t >= cutoff]
-        entries.append((ts, sender_key or "unknown"))
+        entries = [(t, s, v) for (t, s, v) in self._hits.get(bucket, []) if t >= cutoff]
+        entries.append((ts, sender_key or "unknown", clean_text))
         self._hits[bucket] = entries
 
         if self.distinct_users:
-            count = len({s for (_t, s) in entries})
+            count = len({s for (_t, s, _v) in entries})
         else:
             count = len(entries)
 
         if count >= self.threshold:
+            reply = self._pick_consensus_text(entries)
             self._hits.clear()
             self._last_sent_at = ts
-            return clean_text[:1024]
+            self._self_sent[bucket] = ts
+            return reply
         return None
 
 
@@ -1026,6 +1250,8 @@ class AdobeConnectChatWatcher:
         self.session_hash = make_session_hash(host, path, session)
         self._greeting_sent = bool(greeting_already_sent)
         self._pending_greeting: Optional[Tuple[str, float]] = None
+        # (pod_id, text, reason_label, send_at_monotonic)
+        self._pending_auto_reply: Optional[Tuple[str, str, str, float]] = None
 
         self.receive_shared_media = bool(receive_shared_media)
         self.receive_screen_share = bool(receive_screen_share)
@@ -1042,6 +1268,7 @@ class AdobeConnectChatWatcher:
         self.history_responders: Dict[str, str] = {}  # responderId -> pod_id
         self._online_users: Set[str] = set()
         self._user_names: Dict[str, str] = {}
+        self._user_roles: Dict[str, str] = {}
         self.next_responder_id = 1
         self._stop = False
         self._active_ws: Optional[websocket.WebSocket] = None
@@ -1129,6 +1356,42 @@ class AdobeConnectChatWatcher:
                 disp = format_bidi(clean_text, self.rtl_fix)
                 print(f"{Fore.CYAN}[پیام ورود] {Style.BRIGHT}{disp}{Style.RESET_ALL}")
 
+    def _is_privileged_user(self, uid: str) -> bool:
+        if not uid:
+            return False
+        role = self._user_roles.get(str(uid).strip(), "").lower()
+        return role in _PRIVILEGED_ROLES
+
+    def _schedule_auto_reply(self, pod_id: str, text: str, reason: str) -> None:
+        delay = random.uniform(1.5, 4.0)
+        self._pending_auto_reply = (str(pod_id), text, reason, time.monotonic() + delay)
+
+    def _maybe_send_pending_auto_reply(self, logged_in: bool) -> None:
+        if not logged_in or not self.repeat_detector.enabled or self._pending_auto_reply is None:
+            return
+        pod_id, to_send, reason, send_at = self._pending_auto_reply
+        if time.monotonic() < send_at:
+            return
+        self._pending_auto_reply = None
+        sent_ok = self.send_chat_message(pod_id, to_send)
+        if sent_ok:
+            pod_name = self.chat_pods.get(pod_id, f"Chat {pod_id}")
+            if self.on_event:
+                self._emit("auto_sent", {
+                    "pod_id": pod_id,
+                    "pod_name": pod_name,
+                    "text": to_send,
+                    "count": self.repeat_detector.threshold,
+                    "reason": reason,
+                })
+                self._emit("log", {
+                    "level": "info",
+                    "text": f"🤖 ارسال خودکار ({reason} در {pod_name}): «{to_send}»",
+                })
+            else:
+                disp_rep = format_bidi(to_send, self.rtl_fix)
+                print(f"{Fore.MAGENTA}[ارسال خودکار] ({reason}): {Style.BRIGHT}{disp_rep}{Style.RESET_ALL}")
+
     def configure_auto_repeat(
         self,
         enabled: bool,
@@ -1144,6 +1407,8 @@ class AdobeConnectChatWatcher:
             cooldown_seconds=cooldown_seconds,
             distinct_users=distinct_users,
         )
+        if not enabled:
+            self._pending_auto_reply = None
 
     def send_manual_message(self, text: str, pod_id: Optional[str] = None) -> bool:
         """Send a user-typed public chat message to the specified or first chat pod."""
@@ -1152,7 +1417,12 @@ class AdobeConnectChatWatcher:
             if not self.chat_pods:
                 return False
             target_pod = next(iter(self.chat_pods.keys()))
-        return self.send_chat_message(str(target_pod), text)
+        sent = self.send_chat_message(str(target_pod), text)
+        if sent:
+            self.repeat_detector.mark_self_sent(str(target_pod), text)
+            if self._pending_auto_reply and self._pending_auto_reply[0] == str(target_pod):
+                self._pending_auto_reply = None
+        return sent
 
     def send_chat_message(self, pod_id: str, text: str) -> bool:
         """Send ONLY plain message text (never sender name) to public chat in pod_id."""
@@ -1285,27 +1555,39 @@ class AdobeConnectChatWatcher:
         if not is_history and self.beep and not is_me:
             beep_notification()
 
-        # Auto-repeat bot: only live, public (type=0), non-self messages; sends ONLY message text
+        # Self public message: suppress duplicate auto-repeat and cancel matching pending reply
+        if not is_history and is_me and msg_type == 0:
+            self.repeat_detector.mark_self_sent(pod_id, str(text))
+            if self._pending_auto_reply and self._pending_auto_reply[0] == str(pod_id):
+                if normalize_chat_text(self._pending_auto_reply[1]) == normalize_chat_text(str(text)):
+                    self._pending_auto_reply = None
+
+        # Smart attendance & auto-repeat bot: only live, public (type=0), non-self messages
         if not is_history and not is_me and msg_type == 0:
-            sender_key = str(msg.get("fromPID") or sender)
-            to_repeat = self.repeat_detector.record(pod_id, str(text), sender_key)
+            from_pid_str = str(msg.get("fromPID") or "")
+            sender_key = from_pid_str or sender
+            to_repeat: Optional[str] = None
+            reason = f"{self.repeat_detector.threshold} بار تکرار"
+
+            prompt_token = detect_attendance_prompt(str(text))
+            if prompt_token:
+                is_priv = self._is_privileged_user(from_pid_str)
+                to_repeat = self.repeat_detector.seed_prompt(
+                    pod_id,
+                    prompt_token,
+                    sender_key,
+                    is_privileged=is_priv,
+                )
+                if to_repeat:
+                    reason = "تشخیص دستور حضور و غیاب استاد"
+
+            if not to_repeat:
+                to_repeat = self.repeat_detector.record(pod_id, str(text), sender_key)
+                if to_repeat:
+                    reason = f"{self.repeat_detector.threshold} بار تکرار"
+
             if to_repeat:
-                sent_ok = self.send_chat_message(pod_id, to_repeat)
-                if sent_ok:
-                    if self.on_event:
-                        self._emit("auto_sent", {
-                            "pod_id": pod_id,
-                            "pod_name": pod_name,
-                            "text": to_repeat,
-                            "count": self.repeat_detector.threshold,
-                        })
-                        self._emit("log", {
-                            "level": "info",
-                            "text": f"🤖 ارسال خودکار ({self.repeat_detector.threshold} بار تکرار در {pod_name}): «{to_repeat}»",
-                        })
-                    else:
-                        disp_rep = format_bidi(to_repeat, self.rtl_fix)
-                        print(f"{Fore.MAGENTA}[ارسال خودکار] ({self.repeat_detector.threshold}x): {Style.BRIGHT}{disp_rep}{Style.RESET_ALL}")
+                self._schedule_auto_reply(pod_id, to_repeat, reason)
 
     def _subscribe_chat_pod(self, ws: websocket.WebSocket, pod_id: str, pod_name: str) -> None:
         if pod_id in self.chat_pods:
@@ -2650,7 +2932,9 @@ class AdobeConnectChatWatcher:
         self.history_responders.clear()
         self._online_users.clear()
         self._user_names.clear()
+        self._user_roles.clear()
         self._pending_greeting = None
+        self._pending_auto_reply = None
         self._reset_share_state()
         self._reset_audio_state()
 
@@ -2702,6 +2986,7 @@ class AdobeConnectChatWatcher:
                     raise TimeoutError("No response from server for 45 seconds (stale connection).")
 
                 self._maybe_send_pending_greeting(logged_in)
+                self._maybe_send_pending_auto_reply(logged_in)
 
                 try:
                     raw = ws.recv()
@@ -2900,10 +3185,12 @@ class AdobeConnectChatWatcher:
                             if code == "clear":
                                 self._online_users.clear()
                                 self._user_names.clear()
+                                self._user_roles.clear()
                                 changed = True
                             elif uid and code == "delete":
                                 self._online_users.discard(uid)
                                 self._user_names.pop(uid, None)
+                                self._user_roles.pop(uid, None)
                                 changed = True
                             elif uid and code in ("change", "success", "add"):
                                 self._online_users.add(uid)
@@ -2911,6 +3198,14 @@ class AdobeConnectChatWatcher:
                                     uname = str(val.get("fullName") or val.get("name") or "").strip()
                                     if uname:
                                         self._user_names[uid] = uname
+                                    urole = str(val.get("role") or "").strip().lower()
+                                    if not urole:
+                                        if val.get("isHost"):
+                                            urole = "host"
+                                        elif val.get("isPresenter"):
+                                            urole = "presenter"
+                                    if urole:
+                                        self._user_roles[uid] = urole
                                 changed = True
                         if changed and self.on_event:
                             self._emit("user_count", {"count": len(self._online_users)})
