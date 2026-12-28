@@ -68,9 +68,17 @@ const Map<String, String> _chatNormMap = <String, String>{
   'ئ': 'ی',
   'ك': 'ک',
   'ة': 'ه',
+  'أ': 'ا',
+  'إ': 'ا',
+  '\u200c': ' ',
   '\u200b': '',
   '\ufeff': '',
+  '\u0640': '',
 };
+
+final RegExp _arabicDiacriticsRe = RegExp(r'[\u064b-\u065f\u0670]');
+final RegExp _edgePunctRe = RegExp(r'''^[.,!؟?،؛;:\-_~"'`()\[\]{}«»]+|[.,!؟?،؛;:\-_~"'`()\[\]{}«»]+$''');
+final RegExp _elongatedCharRe = RegExp(r'([^\d\s])\1{2,}');
 
 final RegExp _persianCharRe = RegExp(r'[\u0600-\u06FF]');
 final RegExp _latinCharRe = RegExp(r'[A-Za-z]');
@@ -109,12 +117,19 @@ String normalizeFa(String text) {
 String compactFa(String text) => normalizeFa(text).replaceAll(' ', '');
 
 String normalizeChatText(String text) {
+  final ascii = toAsciiDigits(text).replaceAll(_arabicDiacriticsRe, '');
   final sb = StringBuffer();
-  for (var i = 0; i < text.length; i++) {
-    final ch = text[i];
+  for (var i = 0; i < ascii.length; i++) {
+    final ch = ascii[i];
     sb.write(_chatNormMap[ch] ?? ch);
   }
-  return sb.toString().trim().toLowerCase().replaceAll(_multiSpaceRe, ' ');
+  var cleaned = sb.toString().trim().toLowerCase().replaceAll(_multiSpaceRe, ' ');
+  final stripped = cleaned.replaceAll(_edgePunctRe, '').trim();
+  if (stripped.isNotEmpty) {
+    cleaned = stripped;
+  }
+  cleaned = cleaned.replaceAllMapped(_elongatedCharRe, (m) => m.group(1)!);
+  return cleaned;
 }
 
 String stripImgTags(String text) => text.replaceAll(_imgTagRe, '').trim();

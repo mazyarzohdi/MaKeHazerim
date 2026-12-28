@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
@@ -20,6 +21,7 @@ const Map<int, String> chatTypeLabels = <int, String>{
 };
 
 const Set<int> _typingStatusCodes = <int>{6, 7};
+const Set<String> _privilegedRoles = <String>{'owner', 'host', 'presenter'};
 
 ({String host, String path, String session}) parseAdobeRoomUrl(
   String rawUrl, {
@@ -393,6 +395,9 @@ class AdobeConnectWatcher {
   String greetingText;
   bool _greetingSent;
   ({String podId, DateTime sendAt})? _pendingGreeting;
+  ({String podId, String text, String reason})? _pendingAutoReply;
+  Timer? _autoReplyTimer;
+  final math.Random _rng = math.Random();
 
   bool receiveSharedMedia;
   bool receiveScreenShare;
@@ -408,6 +413,7 @@ class AdobeConnectWatcher {
   final Map<String, String> _historyResponders = <String, String>{};
   final Set<String> _onlineUsers = <String>{};
   final Map<String, String> _userNames = <String, String>{};
+  final Map<String, String> _userRoles = <String, String>{};
   int _nextResponderId = 1;
   int _nextNsNum = 1;
   int _sessionGen = 0;
@@ -449,6 +455,45 @@ class AdobeConnectWatcher {
 
   bool get isStopped => _stopped;
 
+  void _cancelPendingAutoReply() {
+    _autoReplyTimer?.cancel();
+    _autoReplyTimer = null;
+    _pendingAutoReply = null;
+  }
+
+  bool _isPrivilegedUser(String uid) {
+    if (uid.isEmpty) return false;
+    final role = (_userRoles[uid] ?? '').toLowerCase();
+    return _privilegedRoles.contains(role);
+  }
+
+  void _scheduleAutoReply(String podId, String text, String reason) {
+    _cancelPendingAutoReply();
+    _pendingAutoReply = (podId: podId, text: text, reason: reason);
+    final delayMs = 1500 + _rng.nextInt(2501);
+    _autoReplyTimer = Timer(Duration(milliseconds: delayMs), () {
+      final pending = _pendingAutoReply;
+      _pendingAutoReply = null;
+      _autoReplyTimer = null;
+      if (_stopped || pending == null || !repeatDetector.enabled) return;
+      final ok = sendChatMessage(pending.podId, pending.text);
+      if (ok) {
+        final podName = chatPods[pending.podId] ?? 'Chat ${pending.podId}';
+        _emit('auto_sent', {
+          'pod_id': pending.podId,
+          'pod_name': podName,
+          'text': pending.text,
+          'count': repeatDetector.threshold,
+          'reason': pending.reason,
+        });
+        _emit('log', {
+          'level': 'info',
+          'text': '🤖 ارسال خودکار (${pending.reason} در $podName): «${pending.text}»',
+        });
+      }
+    });
+  }
+
   void configureAutoRepeat({
     required bool enabled,
     required int threshold,
@@ -463,6 +508,9 @@ class AdobeConnectWatcher {
       cooldownSeconds: cooldownSeconds,
       distinctUsers: distinctUsers,
     );
+    if (!enabled) {
+      _cancelPendingAutoReply();
+    }
   }
 
   void configureGreeting(bool enabled, String text) {
@@ -554,7 +602,14 @@ class AdobeConnectWatcher {
         ? podId
         : (chatPods.isNotEmpty ? chatPods.keys.first : null);
     if (target == null) return false;
-    return sendChatMessage(target, text);
+    final ok = sendChatMessage(target, text);
+    if (ok) {
+      repeatDetector.markSelfSent(podId: target, rawText: text);
+      if (_pendingAutoReply?.podId == target) {
+        _cancelPendingAutoReply();
+      }
+    }
+    return ok;
   }
 
   bool sendChatMessage(String podId, String text) {
@@ -583,6 +638,7 @@ class AdobeConnectWatcher {
 
   Future<void> stop() async {
     _stopped = true;
+    _cancelPendingAutoReply();
     _heartbeatTimer?.cancel();
     _heartbeatTimer = null;
     await _resetMediaAndVoiceState();
@@ -1896,27 +1952,47 @@ class AdobeConnectWatcher {
 
     _emit('message', {'chat_message': chatMsg});
 
+    if (!isHistory && isMe && msgType == 0) {
+      repeatDetector.markSelfSent(podId: podId, rawText: rawText);
+      final pending = _pendingAutoReply;
+      if (pending != null &&
+          pending.podId == podId &&
+          normalizeChatText(pending.text) == normalizeChatText(rawText)) {
+        _cancelPendingAutoReply();
+      }
+    }
+
     if (!isHistory && !isMe && msgType == 0) {
       final senderKey = fromPid.isNotEmpty ? fromPid : sender;
-      final toRepeat = repeatDetector.record(
-        podId: podId,
-        rawText: rawText,
-        senderKey: senderKey,
-      );
-      if (toRepeat != null) {
-        final ok = sendChatMessage(podId, toRepeat);
-        if (ok) {
-          _emit('auto_sent', {
-            'pod_id': podId,
-            'pod_name': podName,
-            'text': toRepeat,
-            'count': repeatDetector.threshold,
-          });
-          _emit('log', {
-            'level': 'info',
-            'text': '🤖 ارسال خودکار (${repeatDetector.threshold} بار تکرار در $podName): «$toRepeat»',
-          });
+      String? toRepeat;
+      var reason = '${repeatDetector.threshold} بار تکرار';
+
+      final promptToken = detectAttendancePrompt(rawText);
+      if (promptToken != null) {
+        toRepeat = repeatDetector.seedPrompt(
+          podId: podId,
+          token: promptToken,
+          senderKey: senderKey,
+          isPrivileged: _isPrivilegedUser(fromPid),
+        );
+        if (toRepeat != null) {
+          reason = 'تشخیص دستور حضور و غیاب استاد';
         }
+      }
+
+      if (toRepeat == null) {
+        toRepeat = repeatDetector.record(
+          podId: podId,
+          rawText: rawText,
+          senderKey: senderKey,
+        );
+        if (toRepeat != null) {
+          reason = '${repeatDetector.threshold} بار تکرار';
+        }
+      }
+
+      if (toRepeat != null) {
+        _scheduleAutoReply(podId, toRepeat, reason);
       }
     }
   }
@@ -1979,7 +2055,9 @@ class AdobeConnectWatcher {
     _historyResponders.clear();
     _onlineUsers.clear();
     _userNames.clear();
+    _userRoles.clear();
     _pendingGreeting = null;
+    _cancelPendingAutoReply();
     await _resetMediaAndVoiceState();
 
     _emit('status', {'state': 'connecting', 'text': 'در حال دریافت اطلاعات اتاق...'});
@@ -2221,10 +2299,12 @@ class AdobeConnectWatcher {
                 if (parsed.code == 'clear') {
                   _onlineUsers.clear();
                   _userNames.clear();
+                  _userRoles.clear();
                   changed = true;
                 } else if (uid.isNotEmpty && parsed.code == 'delete') {
                   _onlineUsers.remove(uid);
                   _userNames.remove(uid);
+                  _userRoles.remove(uid);
                   changed = true;
                 } else if (uid.isNotEmpty &&
                     (parsed.code == 'change' || parsed.code == 'success' || parsed.code == 'add')) {
@@ -2232,6 +2312,15 @@ class AdobeConnectWatcher {
                   if (parsed.value is Map) {
                     final uname = (parsed.value['fullName'] ?? parsed.value['name'] ?? '').toString().trim();
                     if (uname.isNotEmpty) _userNames[uid] = uname;
+                    var urole = (parsed.value['role'] ?? '').toString().trim().toLowerCase();
+                    if (urole.isEmpty) {
+                      if (parsed.value['isHost'] == true) {
+                        urole = 'host';
+                      } else if (parsed.value['isPresenter'] == true) {
+                        urole = 'presenter';
+                      }
+                    }
+                    if (urole.isNotEmpty) _userRoles[uid] = urole;
                   }
                   changed = true;
                 }
@@ -2488,6 +2577,7 @@ class AdobeConnectWatcher {
         await sub.cancel();
       }
     } finally {
+      _cancelPendingAutoReply();
       _heartbeatTimer?.cancel();
       _heartbeatTimer = null;
       _activeWs = null;

@@ -100,6 +100,51 @@ void main() {
       expect(det.record(podId: '1', rawText: 'سلام', senderKey: 'u3', nowSeconds: 122), isNull);
     });
 
+    test('RepeatDetector unifies Persian/Arabic/English digits, punctuation & self-reply suppression', () {
+      final det = RepeatDetector(
+        enabled: true,
+        threshold: 3,
+        windowSeconds: 60,
+        cooldownSeconds: 120,
+        distinctUsers: true,
+      );
+      expect(det.record(podId: '1', rawText: '2', senderKey: 'u1', nowSeconds: 100), isNull);
+      expect(det.record(podId: '1', rawText: '۲', senderKey: 'u2', nowSeconds: 102), isNull);
+      // Third student types "2." -> matches same bucket and returns clean consensus "2"
+      expect(det.record(podId: '1', rawText: '2.', senderKey: 'u3', nowSeconds: 104), '2');
+
+      // After cooldown, if the user manually replied first, bot must suppress duplicate
+      det.markSelfSent(podId: '1', rawText: 'حاضر', nowSeconds: 300);
+      expect(det.record(podId: '1', rawText: 'حاضر!', senderKey: 'u1', nowSeconds: 305), isNull);
+      expect(det.record(podId: '1', rawText: 'حاضررر', senderKey: 'u2', nowSeconds: 306), isNull);
+      expect(det.record(podId: '1', rawText: 'حاضر', senderKey: 'u3', nowSeconds: 307), isNull);
+    });
+
+    test('detectAttendancePrompt extracts Persian & English attendance tokens safely', () {
+      expect(detectAttendancePrompt('if u r online put number 2'), '2');
+      expect(detectAttendancePrompt("Type 5 if you're here"), '5');
+      expect(detectAttendancePrompt('send present in chat'), 'present');
+      expect(detectAttendancePrompt('اگر آنلاین هستید عدد ۲ بفرستید'), '2');
+      expect(detectAttendancePrompt('حضور و غیاب: عدد پنج بزنید'), '5');
+      expect(detectAttendancePrompt('بچه‌ها اگر صدا هست حاضر بزنید'), 'حاضر');
+      expect(detectAttendancePrompt('فصل ۲ صفحه ۱۵ را مطالعه کنید'), isNull);
+      expect(detectAttendancePrompt('https://example.com/2'), isNull);
+
+      final det = RepeatDetector(enabled: true, threshold: 3, windowSeconds: 60, cooldownSeconds: 120);
+      // Privileged teacher prompt triggers directly
+      expect(
+        det.seedPrompt(podId: '1', token: '2', senderKey: 'host1', isPrivileged: true, nowSeconds: 100),
+        '2',
+      );
+      // Non-privileged prompt seeds 1 vote so 2 classmates confirm it
+      expect(
+        det.seedPrompt(podId: '1', token: '3', senderKey: 'u0', isPrivileged: false, nowSeconds: 300),
+        isNull,
+      );
+      expect(det.record(podId: '1', rawText: '۳', senderKey: 'u1', nowSeconds: 302), isNull);
+      expect(det.record(podId: '1', rawText: '3', senderKey: 'u2', nowSeconds: 304), '3');
+    });
+
     test('Share Pod protocol helpers normalize AMF0 floats, Persian PDF URLs, WB8 & binary packets', () async {
       // AMF0 float IDs
       expect(normalizeAcId(15.0), '15');
