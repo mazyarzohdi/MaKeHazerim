@@ -795,6 +795,23 @@ Future<void> showAccountSwitcherSheet(
                                 ],
                                 if (sel)
                                   Icon(Icons.check_circle_rounded, color: palette.accent, size: 20),
+                                const SizedBox(width: 6),
+                                FrostedIconButton(
+                                  key: Key('account_switcher_delete_${rt.config.id}'),
+                                  palette: palette,
+                                  icon: Icons.delete_outline_rounded,
+                                  tooltip: runtimes.length <= 1 ? 'حذف و پاک‌سازی اکانت' : 'حذف اکانت',
+                                  size: 32,
+                                  danger: true,
+                                  onTap: () async {
+                                    await confirmAndDeleteAccount(
+                                      context: ctx,
+                                      controller: controller,
+                                      palette: palette,
+                                      runtime: rt,
+                                    );
+                                  },
+                                ),
                               ],
                             ),
                           ),
@@ -810,6 +827,76 @@ Future<void> showAccountSwitcherSheet(
       },
     ),
   );
+}
+
+/// Confirmation dialog for deleting an account (or wiping & resetting the sole account).
+Future<bool> confirmAndDeleteAccount({
+  required BuildContext context,
+  required AppController controller,
+  required AppPalette palette,
+  required AccountRuntime runtime,
+}) async {
+  HapticFeedback.lightImpact();
+  final isLast = controller.allRuntimes.length <= 1;
+  final label = runtime.config.label;
+  final confirmed = await showDialog<bool>(
+    context: context,
+    builder: (dctx) => AlertDialog(
+      backgroundColor: palette.bgElevated,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(20),
+        side: BorderSide(color: palette.cardBorder),
+      ),
+      title: Row(
+        children: [
+          Icon(Icons.delete_outline_rounded, color: palette.danger, size: 22),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              isLast ? 'حذف و پاک‌سازی اکانت' : 'حذف اکانت',
+              style: TextStyle(
+                color: palette.textPrimary,
+                fontSize: 15.5,
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+          ),
+        ],
+      ),
+      content: Text(
+        isLast
+            ? 'آیا از حذف اکانت «$label» مطمئن هستید؟\n\nتمام اطلاعات ورود وادانا، رمز ذخیره‌شده، دروس و تاریخچه چت این اکانت پاک شده و یک اکانت خالی و تازه جایگزین می‌شود.'
+            : 'آیا از حذف کامل اکانت «$label» و تمام اطلاعات ورود، رمز ذخیره‌شده و تاریخچه چت آن مطمئن هستید؟',
+        style: TextStyle(color: palette.textSecondary, fontSize: 13, height: 1.6),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(dctx).pop(false),
+          child: Text('انصراف', style: TextStyle(color: palette.textMuted)),
+        ),
+        FilledButton(
+          style: FilledButton.styleFrom(
+            backgroundColor: palette.danger,
+            foregroundColor: Colors.white,
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(11)),
+          ),
+          onPressed: () => Navigator.of(dctx).pop(true),
+          child: Text(isLast ? 'حذف و پاک‌سازی' : 'حذف اکانت'),
+        ),
+      ],
+    ),
+  );
+  if (confirmed != true) return false;
+  final ok = await controller.removeAccount(runtime.config.id);
+  if (ok && context.mounted) {
+    showActionToast(
+      context,
+      palette,
+      isLast ? 'اکانت «$label» حذف و بازنشانی شد' : 'اکانت «$label» با موفقیت حذف شد',
+      isSuccess: true,
+    );
+  }
+  return ok;
 }
 
 /// Reusable sleek Bottom Sheet selector (replaces clunky Material Dropdowns!).
@@ -1030,4 +1117,61 @@ void showActionToast(
       ),
     ),
   );
+}
+
+const String developerSiteUrl = 'https://maziyar.tech';
+const String developerSiteDisplay = 'maziyar.tech';
+
+/// Clean, clickable developer website footer pill (`maziyar.tech`).
+class DeveloperSiteFooter extends StatelessWidget {
+  const DeveloperSiteFooter({
+    super.key,
+    required this.palette,
+    required this.onTap,
+    this.compact = false,
+  });
+
+  final AppPalette palette;
+  final VoidCallback onTap;
+  final bool compact;
+
+  @override
+  Widget build(BuildContext context) {
+    return Center(
+      child: InkWell(
+        borderRadius: BorderRadius.circular(999),
+        onTap: () {
+          HapticFeedback.selectionClick();
+          onTap();
+        },
+        child: Padding(
+          padding: EdgeInsets.symmetric(
+            horizontal: compact ? 8 : 12,
+            vertical: compact ? 4 : 6,
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            textDirection: TextDirection.ltr,
+            children: [
+              Icon(
+                Icons.language_rounded,
+                size: compact ? 13 : 14,
+                color: palette.textMuted,
+              ),
+              const SizedBox(width: 5),
+              Text(
+                developerSiteDisplay,
+                style: TextStyle(
+                  color: palette.textSecondary,
+                  fontSize: compact ? 11 : 12,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: 0.2,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
 }

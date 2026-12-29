@@ -70,7 +70,7 @@ class _GeminiLiveScreenState extends State<GeminiLiveScreen> {
     final hasFeed = c.geminiFeed.isNotEmpty;
 
     final statusSummary =
-        '${connected ? 'متصل' : c.geminiStatusText} • تفکر ${c.settings.geminiThinkingLevel} • ${vpnOk ? (hasProxy ? 'پراکسی' : 'VPN') : 'بدون VPN'}';
+        '${connected ? 'متصل' : c.geminiStatusText} • ${c.settings.geminiThinkingLevel} • ${vpnOk ? (hasProxy ? 'پراکسی' : 'VPN') : 'بدون VPN'}';
 
     final waveCaption = connecting
         ? 'در حال اتصال به Gemini Live...'
@@ -86,8 +86,8 @@ class _GeminiLiveScreenState extends State<GeminiLiveScreen> {
           child: Row(
             children: [
               if (!widget.compactSheet) ...[
-                BrandLogoBadge(palette: p, size: 32),
-                const SizedBox(width: 10),
+                BrandLogoBadge(palette: p, size: 30),
+                const SizedBox(width: 8),
               ],
               Expanded(
                 child: Column(
@@ -97,18 +97,18 @@ class _GeminiLiveScreenState extends State<GeminiLiveScreen> {
                       children: [
                         Flexible(
                           child: Text(
-                            'Gemini Live',
+                            'جمنای زنده',
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
                               color: p.textPrimary,
-                              fontSize: 16.5,
+                              fontSize: 15.5,
                               fontWeight: FontWeight.w800,
                             ),
                           ),
                         ),
-                        const SizedBox(width: 5),
-                        Icon(Icons.auto_awesome_rounded, color: p.accent, size: 16),
+                        const SizedBox(width: 4),
+                        Icon(Icons.auto_awesome_rounded, color: p.accent, size: 15),
                       ],
                     ),
                     const SizedBox(height: 2),
@@ -124,7 +124,7 @@ class _GeminiLiveScreenState extends State<GeminiLiveScreen> {
                             shape: BoxShape.circle,
                           ),
                         ),
-                        const SizedBox(width: 6),
+                        const SizedBox(width: 5),
                         Expanded(
                           child: Text(
                             statusSummary,
@@ -132,7 +132,7 @@ class _GeminiLiveScreenState extends State<GeminiLiveScreen> {
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
                               color: p.textSecondary,
-                              fontSize: 11.5,
+                              fontSize: 11,
                             ),
                           ),
                         ),
@@ -142,26 +142,73 @@ class _GeminiLiveScreenState extends State<GeminiLiveScreen> {
                 ),
               ),
               const SizedBox(width: 6),
+              if (!widget.compactSheet) ...[
+                Material(
+                  key: const Key('gemini_key_model_btn'),
+                  color: c.geminiApiKey.trim().isEmpty ? p.accentBg : p.cardBg,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(999),
+                    side: BorderSide(
+                      color: c.geminiApiKey.trim().isEmpty ? p.accentBorder : p.cardBorder,
+                      width: 0.9,
+                    ),
+                  ),
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(999),
+                    onTap: () {
+                      HapticFeedback.selectionClick();
+                      c.openSettingsCategory('gemini');
+                    },
+                    child: Container(
+                      height: 31,
+                      padding: const EdgeInsets.symmetric(horizontal: 9),
+                      alignment: Alignment.center,
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            Icons.key_rounded,
+                            size: 13.5,
+                            color: c.geminiApiKey.trim().isEmpty ? p.accent : p.textSecondary,
+                          ),
+                          const SizedBox(width: 4),
+                          Text(
+                            (!c.hasAnyVadanaLogin && hasFeed) ? 'کلید' : 'کلید و مدل',
+                            style: TextStyle(
+                              color: c.geminiApiKey.trim().isEmpty
+                                  ? p.accentSoft
+                                  : p.textPrimary,
+                              fontSize: 11,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 3),
+              ],
               FrostedIconButton(
                 palette: p,
+                bare: true,
                 icon: c.speakerMuted ? Icons.volume_off_rounded : Icons.volume_up_rounded,
                 tooltip: c.speakerMuted ? 'وصل کردن بلندگو' : 'بی‌صدا کردن بلندگو',
-                size: 36,
+                size: 32,
                 danger: c.speakerMuted,
                 onTap: c.toggleSpeakerMute,
               ),
-              if (hasFeed) ...[
-                const SizedBox(width: 6),
+              if (hasFeed)
                 FrostedIconButton(
                   palette: p,
+                  bare: true,
                   icon: Icons.delete_outline_rounded,
                   tooltip: 'پاک کردن گفتگو',
-                  size: 36,
+                  size: 32,
                   onTap: c.clearGeminiFeed,
                 ),
-              ],
               if (!widget.compactSheet && !c.hasAnyVadanaLogin) ...[
-                const SizedBox(width: 6),
+                const SizedBox(width: 4),
                 VadanaLoginButton(controller: c, palette: p),
               ],
             ],
@@ -256,7 +303,7 @@ class _GeminiLiveScreenState extends State<GeminiLiveScreen> {
                         ),
                         const SizedBox(height: 6),
                         Text(
-                          'متصل به اسلایدهای کلاس، سؤالات آزمون (استخراج متنی مستقیم) و وضعیت حضور اکانت‌ها با سطح تفکر HIGH.',
+                          'متصل به اسلایدهای کلاس، سؤالات آزمون و وضعیت کلاس‌های شما • سطح تفکر فعلی: ${c.settings.geminiThinkingLevel}',
                           textAlign: TextAlign.center,
                           style: TextStyle(
                             color: p.textMuted,
@@ -272,7 +319,7 @@ class _GeminiLiveScreenState extends State<GeminiLiveScreen> {
                             active: true,
                             icon: Icons.key_rounded,
                             label: 'تنظیم کلید API جمنای',
-                            onPressed: () => c.selectTab(6),
+                            onPressed: () => c.openSettingsCategory('gemini'),
                           ),
                         ],
                       ],

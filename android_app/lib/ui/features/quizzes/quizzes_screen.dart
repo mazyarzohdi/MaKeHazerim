@@ -105,7 +105,7 @@ class _QuizzesScreenState extends State<QuizzesScreen> {
                 FrostedIconButton(
                   palette: p,
                   icon: Icons.refresh_rounded,
-                  tooltip: 'اسکن آزمون‌های فعال',
+                  tooltip: 'بروزرسانی آزمون‌ها',
                   size: 36,
                   onTap: c.scanActiveAccountQuizzes,
                 ),
@@ -232,7 +232,7 @@ class _QuizzesScreenState extends State<QuizzesScreen> {
                 PrimaryGlowButton(
                   palette: p,
                   height: 44,
-                  label: 'اسکن آزمون‌ها',
+                  label: 'بروزرسانی آزمون‌ها',
                   icon: Icons.refresh_rounded,
                   loading: ec.isScanning,
                   onPressed: c.scanActiveAccountQuizzes,
@@ -256,6 +256,12 @@ class _QuizzesScreenState extends State<QuizzesScreen> {
             const SizedBox(height: 14),
             _buildGeminiHistoryBanner(p),
           ],
+          const SizedBox(height: 14),
+          DeveloperSiteFooter(
+            palette: p,
+            compact: true,
+            onTap: () => c.platform.openUrl(developerSiteUrl),
+          ),
         ],
       );
     }
@@ -338,18 +344,34 @@ class _QuizzesScreenState extends State<QuizzesScreen> {
                             ),
                             const SizedBox(height: 16),
                             if (isPrimary)
-                              PrimaryGlowButton(
-                                palette: p,
-                                height: 44,
-                                label: 'ورود به آزمون',
-                                loading: ec.isLoadingRules,
-                                onPressed: () async {
-                                  final err = await c.openQuizRules(q);
-                                  if (err != null && mounted) {
-                                    ScaffoldMessenger.of(context)
-                                        .showSnackBar(SnackBar(content: Text(err)));
-                                  }
-                                },
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: PrimaryGlowButton(
+                                      palette: p,
+                                      height: 44,
+                                      label: 'ورود به آزمون',
+                                      loading: ec.isLoadingRules,
+                                      onPressed: () async {
+                                        final err = await c.openQuizRules(q);
+                                        if (err != null && mounted) {
+                                          ScaffoldMessenger.of(context)
+                                              .showSnackBar(SnackBar(content: Text(err)));
+                                        }
+                                      },
+                                    ),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  GlassPillButton(
+                                    palette: p,
+                                    height: 44,
+                                    radius: 14,
+                                    active: true,
+                                    icon: Icons.auto_awesome_rounded,
+                                    label: 'کمک جمنای',
+                                    onPressed: widget.onOpenGeminiMiniSheet,
+                                  ),
+                                ],
                               )
                             else
                               GlassPillButton(

@@ -30,7 +30,7 @@ except ImportError:
 
 try:
     from PySide6.QtCore import QObject, QTimer, Signal
-    from PySide6.QtMultimedia import QAudioFormat, QAudioSink, QMediaDevices
+    from PySide6.QtMultimedia import QAudioFormat, QAudioSink, QAudioSource, QMediaDevices
     HAS_QTMULTIMEDIA = True
 except Exception:
     HAS_QTMULTIMEDIA = False
@@ -56,6 +56,12 @@ FLV_AUDIO_G711_ALAW = 0x70
 FLV_AUDIO_G711_ULAW = 0x80
 FLV_AUDIO_AAC = 0xA0
 FLV_AUDIO_SPEEX = 0xB0
+
+# Adobe Connect HTML5 AudioEncoderWorker soundFormat: kAudioNelly (0x60) | 22050Hz (0x08) | 16-bit (0x02) | Mono (0x00)
+FLV_SOUND_FORMAT_NELLY_22K = 0x6A
+MIC_ENCODE_RATE = 22050
+MIC_FRAME_SAMPLES = 256
+MIC_PACKET_FRAMES = 2  # 512 samples (~23.2ms) per binary WebSocket audio packet
 
 FLV_RATE_TABLE = (5512, 11025, 22050, 44100)
 
@@ -550,3 +556,261 @@ if HAS_QTMULTIMEDIA:
                 self._channels.clear()
 else:
     LiveClassAudioMixer = None  # type: ignore
+
+
+class FlvNellymoserEncoder:
+    """
+    Encodes local microphone PCM (any mono/stereo Int16/Float32 sample rate) into
+    Adobe Connect native 22050 Hz Mono Nellymoser FLV audio tag payloads (0x6A + 64B blocks).
+    """
+
+    def __init__(self, target_rate: int = MIC_ENCODE_RATE) -> None:
+        self.target_rate = int(target_rate)
+        self._ctx: Any = None
+        self._buf = bytearray()  # float32 22050 Hz mono samples
+        self._pending_blocks: List[bytes] = []
+        self._open_encoder()
+
+    def _open_encoder(self) -> None:
+        if not HAS_PYAV:
+            return
+        try:
+            ctx = av.CodecContext.create("nellymoser", "w")
+            ctx.sample_rate = self.target_rate
+            ctx.layout = "mono"
+            ctx.format = "flt"
+            ctx.open()
+            self._ctx = ctx
+        except Exception:
+            self._ctx = None
+
+    @property
+    def ready(self) -> bool:
+        return self._ctx is not None and HAS_NUMPY
+
+    def reset(self) -> None:
+        self._buf.clear()
+        self._pending_blocks.clear()
+
+    def encode_pcm16(
+        self,
+        pcm_s16le: bytes,
+        sample_rate: int,
+        channels: int = 1,
+    ) -> List[Tuple[bytes, float]]:
+        """
+        Feed raw Int16 LE microphone PCM.
+        Returns a list of (flv_payload_bytes, rms_level) ready to wrap in Adobe Connect binary NS pkt.
+        """
+        if not self.ready or not pcm_s16le or len(pcm_s16le) < 2:
+            return []
+        usable = (len(pcm_s16le) // 2) * 2
+        arr = np.frombuffer(pcm_s16le[:usable], dtype=np.int16).astype(np.float32) / 32768.0
+        if channels > 1:
+            n_frames = arr.size // channels
+            if n_frames <= 0:
+                return []
+            arr = arr[: n_frames * channels].reshape(n_frames, channels).mean(axis=1)
+
+        if sample_rate != self.target_rate and arr.size > 1:
+            dst_len = max(1, int(round(arr.size * (self.target_rate / float(sample_rate)))))
+            x_old = np.linspace(0.0, 1.0, arr.size, endpoint=False)
+            x_new = np.linspace(0.0, 1.0, dst_len, endpoint=False)
+            arr = np.interp(x_new, x_old, arr).astype(np.float32)
+
+        self._buf.extend(np.ascontiguousarray(arr, dtype=np.float32).tobytes())
+        frame_bytes = MIC_FRAME_SAMPLES * 4
+        out_packets: List[Tuple[bytes, float]] = []
+
+        while len(self._buf) >= frame_bytes:
+            raw_f = bytes(self._buf[:frame_bytes])
+            del self._buf[:frame_bytes]
+            chunk = np.frombuffer(raw_f, dtype=np.float32)
+            rms = float(np.sqrt(np.mean(chunk * chunk)))
+            rms_norm = max(0.0, min(1.0, rms * 3.8))
+            try:
+                fr = av.AudioFrame.from_ndarray(chunk.reshape(1, -1), format="flt", layout="mono")
+                fr.sample_rate = self.target_rate
+                for pkt in self._ctx.encode(fr):
+                    b = bytes(pkt)
+                    if b:
+                        self._pending_blocks.append(b)
+                if len(self._pending_blocks) >= MIC_PACKET_FRAMES:
+                    body = b"".join(self._pending_blocks[:MIC_PACKET_FRAMES])
+                    del self._pending_blocks[:MIC_PACKET_FRAMES]
+                    out_packets.append((bytes([FLV_SOUND_FORMAT_NELLY_22K]) + body, rms_norm))
+            except Exception:
+                continue
+        return out_packets
+
+    def close(self) -> None:
+        self.reset()
+        if self._ctx is not None:
+            try:
+                self._ctx.close()
+            except Exception:
+                pass
+            self._ctx = None
+
+
+if HAS_QTMULTIMEDIA:
+    class LiveClassMicPublisher(QObject):
+        """
+        Captures the Windows default microphone via PySide6.QtMultimedia.QAudioSource,
+        encodes 22050 Hz Mono Nellymoser frames via PyAV, and emits binary FLV payloads
+        for live Adobe Connect WebSocket publishing.
+        """
+
+        encoded_packet = Signal(str, bytes, float)  # (account_id, flv_payload, rms)
+        level_changed = Signal(str, float)          # (account_id, rms)
+        error_occurred = Signal(str, str)           # (account_id, error_msg)
+
+        def __init__(self, parent: Optional[QObject] = None) -> None:
+            super().__init__(parent)
+            self._source: Optional[QAudioSource] = None
+            self._in_io: Any = None
+            self._encoder: Optional[FlvNellymoserEncoder] = None
+            self._account_id: str = ""
+            self._sample_rate: int = MIC_ENCODE_RATE
+            self._channels: int = 1
+            self._muted: bool = False
+            self._last_level_emit: float = 0.0
+
+        def is_capturing(self) -> bool:
+            return self._source is not None and bool(self._account_id)
+
+        def active_account_id(self) -> str:
+            return self._account_id
+
+        def set_muted(self, muted: bool) -> None:
+            self._muted = bool(muted)
+            if self._muted and self._account_id:
+                self.level_changed.emit(self._account_id, 0.0)
+
+        def start(self, account_id: str, muted: bool = False) -> Tuple[bool, str]:
+            aid = str(account_id or "")
+            if self._source is not None and self._account_id == aid:
+                self._muted = bool(muted)
+                return True, ""
+            self.stop()
+
+            dev = QMediaDevices.defaultAudioInput()
+            if dev.isNull():
+                msg = "میکروفونی روی سیستم پیدا نشد. اتصال میکروفون را بررسی کنید."
+                self.error_occurred.emit(aid, msg)
+                return False, msg
+
+            enc = FlvNellymoserEncoder(target_rate=MIC_ENCODE_RATE)
+            if not enc.ready:
+                msg = "کدک ارسال صدای Nellymoser آماده نیست (PyAV/NumPy)."
+                self.error_occurred.emit(aid, msg)
+                return False, msg
+
+            fmt = QAudioFormat()
+            fmt.setSampleRate(MIC_ENCODE_RATE)
+            fmt.setChannelCount(1)
+            fmt.setSampleFormat(QAudioFormat.SampleFormat.Int16)
+            if not dev.isFormatSupported(fmt):
+                # Try 16kHz / 44.1kHz / 48kHz Int16 mono or device preferred Int16
+                picked = None
+                for sr in (16000, 44100, 48000):
+                    for ch in (1, 2):
+                        cand = QAudioFormat()
+                        cand.setSampleRate(sr)
+                        cand.setChannelCount(ch)
+                        cand.setSampleFormat(QAudioFormat.SampleFormat.Int16)
+                        if dev.isFormatSupported(cand):
+                            picked = cand
+                            break
+                    if picked is not None:
+                        break
+                if picked is None:
+                    pref = dev.preferredFormat()
+                    if pref.sampleFormat() == QAudioFormat.SampleFormat.Int16:
+                        picked = pref
+                if picked is None:
+                    enc.close()
+                    msg = "فرمت صوتی میکروفون توسط سیستم پشتیبانی نشد."
+                    self.error_occurred.emit(aid, msg)
+                    return False, msg
+                fmt = picked
+
+            try:
+                src = QAudioSource(dev, fmt, self)
+                src.setBufferSize(fmt.sampleRate() * fmt.channelCount() * 2 // 5)  # ~200ms buffer
+                io_dev = src.start()
+                if io_dev is None:
+                    src.deleteLater()
+                    enc.close()
+                    msg = "دسترسی به میکروفون ویندوز ممکن نشد. تنظیمات حریم خصوصی میکروفون را بررسی کنید."
+                    self.error_occurred.emit(aid, msg)
+                    return False, msg
+                self._source = src
+                self._in_io = io_dev
+                self._encoder = enc
+                self._account_id = aid
+                self._sample_rate = fmt.sampleRate()
+                self._channels = fmt.channelCount()
+                self._muted = bool(muted)
+                io_dev.readyRead.connect(self._on_mic_ready_read)
+                return True, ""
+            except Exception as exc:
+                enc.close()
+                msg = f"خطا در راه‌اندازی میکروفون: {exc}"
+                self.error_occurred.emit(aid, msg)
+                return False, msg
+
+        def _on_mic_ready_read(self) -> None:
+            io_dev = self._in_io
+            enc = self._encoder
+            aid = self._account_id
+            if io_dev is None or enc is None or not aid:
+                return
+            try:
+                raw = bytes(io_dev.readAll().data())
+            except Exception:
+                return
+            if not raw:
+                return
+            if self._muted:
+                return
+            packets = enc.encode_pcm16(raw, self._sample_rate, self._channels)
+            now = time.monotonic()
+            max_rms = 0.0
+            for flv_payload, rms in packets:
+                if rms > max_rms:
+                    max_rms = rms
+                self.encoded_packet.emit(aid, flv_payload, rms)
+            if packets and (now - self._last_level_emit) >= 0.12:
+                self._last_level_emit = now
+                self.level_changed.emit(aid, max_rms)
+
+        def stop(self) -> None:
+            aid = self._account_id
+            self._account_id = ""
+            if self._in_io is not None:
+                try:
+                    self._in_io.readyRead.disconnect(self._on_mic_ready_read)
+                except Exception:
+                    pass
+                self._in_io = None
+            if self._source is not None:
+                try:
+                    self._source.stop()
+                except Exception:
+                    pass
+                try:
+                    self._source.deleteLater()
+                except Exception:
+                    pass
+                self._source = None
+            if self._encoder is not None:
+                self._encoder.close()
+                self._encoder = None
+            if aid:
+                self.level_changed.emit(aid, 0.0)
+
+        def shutdown(self) -> None:
+            self.stop()
+else:
+    LiveClassMicPublisher = None  # type: ignore

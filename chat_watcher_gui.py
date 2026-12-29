@@ -112,7 +112,7 @@ from PySide6.QtWidgets import (
     QWidgetAction,
 )
 
-from ac_audio_player import LiveClassAudioMixer
+from ac_audio_player import LiveClassAudioMixer, LiveClassMicPublisher
 from chat_history_store import ChatHistoryStore
 from chat_watcher import (
     AdobeConnectChatWatcher,
@@ -145,7 +145,9 @@ from vadana_automation import (
 )
 
 APP_NAME = "ما که حاضریم"
-APP_VERSION = "0.1.2"
+APP_VERSION = "0.1.3"
+SITE_URL = "https://maziyar.tech"
+SITE_DISPLAY = "maziyar.tech"
 
 
 def _resolve_app_dirs() -> tuple[Path, Path]:
@@ -412,8 +414,89 @@ ACCENT_OVERRIDES: Dict[str, Dict[str, Dict[str, Any]]] = {
 }
 
 
-def enable_windows_blur(hwnd: int, is_dark: bool = True) -> bool:
-    """Apply subtle Windows 10/11 frosted backdrop blur behind the frameless glass shell."""
+# Minimalism UI style overrides (Obsidian & Warm Gold / Clean Daylight — flat matte surfaces, hairline borders, zero muddy blur)
+THEMES_MINIMAL: Dict[str, Dict[str, Any]] = {
+    "dark": {
+        "minimal": True,
+        "bg_base": "#0C0E13",
+        "shell_top": (12, 14, 19, 255),
+        "shell_mid": (12, 14, 19, 255),
+        "shell_bottom": (12, 14, 19, 255),
+        "orb_teal": (0, 0, 0, 0),
+        "orb_emerald": (0, 0, 0, 0),
+        "orb_indigo": (0, 0, 0, 0),
+        "shell_border_top": (35, 41, 56, 255),
+        "shell_border": (30, 35, 48, 255),
+        "divider": (30, 35, 48, 255),
+        "panel_fill": (17, 20, 27, 255),
+        "card_fill": (22, 26, 35, 255),
+        "card_border_top": (35, 41, 56, 255),
+        "card_border": (35, 41, 56, 255),
+        "input_bg": "#0E1118",
+        "input_focus": "#131722",
+        "input_border": "#252C3D",
+        "btn_bg": "#181D27",
+        "btn_hover": "#212836",
+        "btn_border": "#272F40",
+        "text": "#F3F5F8",
+        "text_sec": "#94A3B8",
+        "text_muted": "#64748B",
+        "toggle_off": "#2A3142",
+        "popup_bg": "#131720",
+        "chip_bg": "#161B26",
+        "b_pub_fill": (23, 28, 38, 255),
+        "b_pub_border": (36, 43, 59, 255),
+        "b_pub_accent": (100, 116, 139, 170),
+        "b_me_fill": (27, 42, 65, 255),
+        "b_me_border": (48, 74, 112, 255),
+        "b_me_accent": (96, 165, 250, 220),
+        "b_sender": "#CBD5E1",
+        "b_time": "#64748B",
+        "b_text": "#F3F5F8",
+    },
+    "light": {
+        "minimal": True,
+        "bg_base": "#F7F8FA",
+        "shell_top": (247, 248, 250, 255),
+        "shell_mid": (247, 248, 250, 255),
+        "shell_bottom": (247, 248, 250, 255),
+        "orb_teal": (0, 0, 0, 0),
+        "orb_emerald": (0, 0, 0, 0),
+        "orb_indigo": (0, 0, 0, 0),
+        "shell_border_top": (226, 232, 240, 255),
+        "shell_border": (226, 232, 240, 255),
+        "divider": (226, 232, 240, 255),
+        "panel_fill": (255, 255, 255, 255),
+        "card_fill": (255, 255, 255, 255),
+        "card_border_top": (226, 232, 240, 255),
+        "card_border": (226, 232, 240, 255),
+        "input_bg": "#F8FAFC",
+        "input_focus": "#FFFFFF",
+        "input_border": "#CBD5E1",
+        "btn_bg": "#FFFFFF",
+        "btn_hover": "#F1F5F9",
+        "btn_border": "#CBD5E1",
+        "text": "#0F172A",
+        "text_sec": "#475569",
+        "text_muted": "#64748B",
+        "toggle_off": "#CBD5E1",
+        "popup_bg": "#FFFFFF",
+        "chip_bg": "#F1F5F9",
+        "b_pub_fill": (255, 255, 255, 255),
+        "b_pub_border": (226, 232, 240, 255),
+        "b_pub_accent": (148, 163, 184, 160),
+        "b_me_fill": (239, 246, 255, 255),
+        "b_me_border": (191, 219, 254, 255),
+        "b_me_accent": (37, 99, 235, 210),
+        "b_sender": "#334155",
+        "b_time": "#64748B",
+        "b_text": "#0F172A",
+    },
+}
+
+
+def enable_windows_blur(hwnd: int, is_dark: bool = True, *, blur_behind: bool = True) -> bool:
+    """Apply subtle Windows 10/11 backdrop blur (modern) or crisp matte rounded shell (minimal)."""
     if sys.platform != "win32" or not hwnd:
         return False
     try:
@@ -435,10 +518,9 @@ def enable_windows_blur(hwnd: int, is_dark: bool = True) -> bool:
                 ("SizeOfData", ctypes.c_size_t),
             ]
 
-        # ACCENT_ENABLE_BLURBEHIND = 3 (smooth frosted glass blur without drag lag)
-        # Tint color format is 0xAABBGGRR
-        tint = 0x3A121212 if is_dark else 0x3AF0F4F8
-        accent = ACCENT_POLICY(3, 0, tint, 0)
+        # ACCENT_ENABLE_BLURBEHIND = 3 (modern glass), ACCENT_DISABLED = 0 (crisp solid minimalism)
+        tint = (0x3A121212 if is_dark else 0x3AF0F4F8) if blur_behind else 0
+        accent = ACCENT_POLICY(3 if blur_behind else 0, 0, tint, 0)
         data = WINDOWCOMPOSITIONATTRIBDATA(
             19,  # WCA_ACCENT_POLICY
             ctypes.addressof(accent),
@@ -675,6 +757,12 @@ def make_line_icon(name: str, color_hex: str, size: int = 18, stroke: float = 1.
         p.drawArc(QRectF(5.2, 6.8, 9.6, 7.6), 190 * 16, 160 * 16)
         p.drawLine(QPointF(10.0, 14.4), QPointF(10.0, 17.0))
         p.drawLine(QPointF(7.4, 17.0), QPointF(12.6, 17.0))
+    elif name == "mic_off":
+        p.drawRoundedRect(QRectF(7.4, 3.2, 5.2, 8.2), 2.6, 2.6)
+        p.drawArc(QRectF(5.2, 6.8, 9.6, 7.6), 190 * 16, 160 * 16)
+        p.drawLine(QPointF(10.0, 14.4), QPointF(10.0, 17.0))
+        p.drawLine(QPointF(7.4, 17.0), QPointF(12.6, 17.0))
+        p.drawLine(QPointF(3.5, 3.5), QPointF(16.5, 16.5))
     elif name == "chevron_down":
         p.drawLine(QPointF(5.4, 8.0), QPointF(10.0, 12.6))
         p.drawLine(QPointF(10.0, 12.6), QPointF(14.6, 8.0))
@@ -844,17 +932,18 @@ class GlassShell(QWidget):
         base.setColorAt(1.0, QColor(*t["shell_bottom"]))
         p.fillRect(self.rect(), base)
 
-        w, h = self.width(), self.height()
-        for cx, cy, rad, rgba in (
-            (w * 0.14, h * 0.86, max(w, h) * 0.44, t["orb_teal"]),
-            (w * 0.88, h * 0.18, max(w, h) * 0.36, t["orb_emerald"]),
-            (w * 0.50, h * 0.08, max(w, h) * 0.38, t["orb_indigo"]),
-        ):
-            rg = QRadialGradient(cx, cy, rad)
-            rg.setColorAt(0.0, QColor(*rgba))
-            rg.setColorAt(0.55, QColor(rgba[0], rgba[1], rgba[2], int(rgba[3] * 0.3)))
-            rg.setColorAt(1.0, QColor(rgba[0], rgba[1], rgba[2], 0))
-            p.fillRect(self.rect(), rg)
+        if not t.get("minimal"):
+            w, h = self.width(), self.height()
+            for cx, cy, rad, rgba in (
+                (w * 0.14, h * 0.86, max(w, h) * 0.44, t["orb_teal"]),
+                (w * 0.88, h * 0.18, max(w, h) * 0.36, t["orb_emerald"]),
+                (w * 0.50, h * 0.08, max(w, h) * 0.38, t["orb_indigo"]),
+            ):
+                rg = QRadialGradient(cx, cy, rad)
+                rg.setColorAt(0.0, QColor(*rgba))
+                rg.setColorAt(0.55, QColor(rgba[0], rgba[1], rgba[2], int(rgba[3] * 0.3)))
+                rg.setColorAt(1.0, QColor(rgba[0], rgba[1], rgba[2], 0))
+                p.fillRect(self.rect(), rg)
 
         p.setClipping(False)
         if not self._is_max():
@@ -880,18 +969,22 @@ class GlassCard(QFrame):
         t = self._get_theme()
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        rad = min(self._radius, 11) if t.get("minimal") else self._radius
         rect = QRectF(self.rect()).adjusted(0.6, 0.6, -0.6, -0.6)
         p.setBrush(QColor(*t["card_fill"]))
         p.setPen(Qt.PenStyle.NoPen)
-        p.drawRoundedRect(rect, self._radius, self._radius)
+        p.drawRoundedRect(rect, rad, rad)
 
-        b_grad = QLinearGradient(0, rect.top(), 0, rect.bottom())
-        b_grad.setColorAt(0.0, QColor(*t["card_border_top"]))
-        b_grad.setColorAt(0.45, QColor(*t["card_border"]))
-        b_grad.setColorAt(1.0, QColor(t["card_border"][0], t["card_border"][1], t["card_border"][2], int(t["card_border"][3] * 0.6)))
+        if t.get("minimal"):
+            p.setPen(QPen(QColor(*t["card_border"]), 1.0))
+        else:
+            b_grad = QLinearGradient(0, rect.top(), 0, rect.bottom())
+            b_grad.setColorAt(0.0, QColor(*t["card_border_top"]))
+            b_grad.setColorAt(0.45, QColor(*t["card_border"]))
+            b_grad.setColorAt(1.0, QColor(t["card_border"][0], t["card_border"][1], t["card_border"][2], int(t["card_border"][3] * 0.6)))
+            p.setPen(QPen(b_grad, 1.0))
         p.setBrush(Qt.BrushStyle.NoBrush)
-        p.setPen(QPen(b_grad, 1.0))
-        p.drawRoundedRect(rect, self._radius, self._radius)
+        p.drawRoundedRect(rect, rad, rad)
         p.end()
 
 
@@ -1074,6 +1167,236 @@ class FloatingToastBanner(QFrame):
         self.show()
         self.raise_()
         self._hide_timer.start(max(1200, int(duration_ms)))
+
+
+class _StylePreviewCanvas(QWidget):
+    """Mini crisp architectural wireframe preview inside the first-launch style chooser."""
+
+    def __init__(self, style_key: str, accent_hex: str = "#F5C542", parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self._style_key = style_key
+        self._accent = QColor(accent_hex)
+        self.setFixedHeight(112)
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        w, h = float(self.width()), float(self.height())
+        r = QRectF(0.5, 0.5, w - 1.0, h - 1.0)
+        is_min = self._style_key == "minimal"
+
+        # Base frame
+        p.setBrush(QColor("#0C0E13") if is_min else QColor("#1D1B18"))
+        p.setPen(QPen(QColor("#232938") if is_min else QColor(255, 255, 255, 36), 1.0))
+        p.drawRoundedRect(r, 9, 9)
+
+        # Right RTL sidebar
+        sb_w = w * 0.24
+        sb_rect = QRectF(w - sb_w - 1, 1, sb_w, h - 2)
+        p.setBrush(QColor("#11141B") if is_min else QColor(255, 255, 255, 10))
+        p.setPen(Qt.PenStyle.NoPen)
+        p.drawRoundedRect(sb_rect, 8, 8)
+        p.setPen(QPen(QColor("#1E2330") if is_min else QColor(255, 255, 255, 24), 1.0))
+        p.drawLine(QPointF(w - sb_w, 2), QPointF(w - sb_w, h - 2))
+
+        # Sidebar nav lines + active gold indicator
+        for idx in range(5):
+            ny = 20 + idx * 14
+            if idx == 0:
+                if is_min:
+                    p.setBrush(QColor(self._accent.red(), self._accent.green(), self._accent.blue(), 36))
+                    p.setPen(Qt.PenStyle.NoPen)
+                    p.drawRoundedRect(QRectF(w - sb_w + 6, ny - 2, sb_w - 12, 11), 3, 3)
+                    p.setBrush(self._accent)
+                    p.drawRoundedRect(QRectF(w - 6, ny - 2, 2.5, 11), 1.2, 1.2)
+                else:
+                    p.setBrush(self._accent)
+                    p.setPen(Qt.PenStyle.NoPen)
+                    p.drawRoundedRect(QRectF(w - sb_w + 6, ny - 2, sb_w - 12, 11), 5, 5)
+            else:
+                p.setBrush(QColor("#2A3244") if is_min else QColor(255, 255, 255, 24))
+                p.setPen(Qt.PenStyle.NoPen)
+                p.drawRoundedRect(QRectF(w - sb_w + 10, ny, sb_w - 20, 6), 3, 3)
+
+        if is_min:
+            # Spacious 2-column Minimalism canvas: header + clean bubbles + 1-row quick bot bar
+            main_w = w - sb_w - 14
+            p.setPen(QPen(QColor("#1E2330"), 1.0))
+            p.drawLine(QPointF(6, 20), QPointF(w - sb_w - 6, 20))
+            p.setBrush(QColor("#171C26"))
+            p.setPen(QPen(QColor("#232938"), 0.8))
+            p.drawRoundedRect(QRectF(main_w * 0.34, 28, main_w * 0.62, 18), 6, 6)
+            p.setBrush(QColor("#1B2A41"))
+            p.drawRoundedRect(QRectF(10, 52, main_w * 0.48, 16), 6, 6)
+            p.setBrush(QColor("#171C26"))
+            p.drawRoundedRect(QRectF(main_w * 0.44, 73, main_w * 0.52, 13), 6, 6)
+            # Sleek 1-row bottom quick bot strip
+            p.setBrush(QColor("#141822"))
+            p.setPen(QPen(QColor("#252D3F"), 0.8))
+            p.drawRoundedRect(QRectF(10, h - 19, main_w, 12), 5, 5)
+            p.setBrush(self._accent)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.drawRoundedRect(QRectF(w - sb_w - 28, h - 16, 14, 6), 3, 3)
+        else:
+            # Classic 3-column Modern layout: left smart drawer cards + middle chat
+            ld_w = w * 0.25
+            p.setBrush(QColor(255, 255, 255, 9))
+            p.setPen(Qt.PenStyle.NoPen)
+            p.drawRoundedRect(QRectF(1, 1, ld_w, h - 2), 8, 8)
+            for idx in range(3):
+                p.setBrush(QColor(255, 255, 255, 16))
+                p.setPen(QPen(QColor(255, 255, 255, 28), 0.8))
+                p.drawRoundedRect(QRectF(7, 10 + idx * 32, ld_w - 14, 26), 6, 6)
+            cx = ld_w + 8
+            cw = w - sb_w - ld_w - 16
+            p.setBrush(QColor(255, 255, 255, 18))
+            p.drawRoundedRect(QRectF(cx + cw * 0.25, 26, cw * 0.72, 18), 6, 6)
+            p.setBrush(QColor(28, 86, 118, 130))
+            p.drawRoundedRect(QRectF(cx, 50, cw * 0.62, 16), 6, 6)
+            p.setBrush(QColor(255, 255, 255, 14))
+            p.drawRoundedRect(QRectF(cx, h - 22, cw, 14), 6, 6)
+        p.end()
+
+
+class StyleChooserDialog(QDialog):
+    """First-launch interactive UI style chooser (Windows only): Minimalism vs Modern."""
+
+    def __init__(self, initial_style: str = "minimal", accent_hex: str = "#F5C542", parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self.selected_style: str = initial_style if initial_style in ("minimal", "modern") else "minimal"
+        self._accent_hex = accent_hex
+        self.setWindowTitle(f"انتخاب سبک طراحی — {APP_NAME}")
+        self.setModal(True)
+        self.setFixedSize(680, 445)
+        self.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
+        self.setStyleSheet(
+            "QDialog { background-color: #0C0E13; color: #F3F5F8; "
+            "font-family: 'Vazirmatn', 'Segoe UI', sans-serif; }"
+            "QLabel { background: transparent; color: #F3F5F8; }"
+        )
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(24, 22, 24, 18)
+        root.setSpacing(14)
+
+        # Header
+        hdr = QHBoxLayout()
+        hdr.setSpacing(10)
+        ico = QLabel()
+        ico.setPixmap(make_brand_pixmap(34))
+        ico.setFixedSize(36, 36)
+        t_col = QVBoxLayout()
+        t_col.setSpacing(2)
+        title = QLabel("سبک طراحی دلخواه خود را انتخاب کنید")
+        title.setStyleSheet("font-size: 17px; font-weight: 800; color: #F3F5F8;")
+        sub = QLabel("این انتخاب به‌عنوان پیش‌فرض ذخیره می‌شود و هر زمان از نوار بالا یا تنظیمات قابل تغییر است.")
+        sub.setStyleSheet("font-size: 12px; color: #94A3B8;")
+        t_col.addWidget(title)
+        t_col.addWidget(sub)
+        hdr.addWidget(ico)
+        hdr.addLayout(t_col, 1)
+        root.addLayout(hdr)
+
+        # Two selectable preview cards
+        cards_row = QHBoxLayout()
+        cards_row.setSpacing(14)
+        self._cards: Dict[str, QFrame] = {}
+        specs = (
+            (
+                "minimal",
+                "مینیمالیسم",
+                "پیشنهادی",
+                "خلوت، تمام‌عرض و بدون ستون اضافی؛ هدر شفاف، نوار سریع ربات و تنظیمات دسته‌بندی‌شده.",
+            ),
+            (
+                "modern",
+                "مدرن",
+                "کلاسیک",
+                "شیشه‌ای و سه‌ستونه؛ همراه با پنل سریع ثابت کنار صفحه و چیدمان آشنای قبلی.",
+            ),
+        )
+        for key, name, badge_txt, desc in specs:
+            card = QFrame()
+            card.setObjectName("StyleCard")
+            card.setCursor(Qt.CursorShape.PointingHandCursor)
+            card.mousePressEvent = lambda _ev, k=key: self._select(k)  # type: ignore
+            cl = QVBoxLayout(card)
+            cl.setContentsMargins(14, 14, 14, 14)
+            cl.setSpacing(10)
+
+            cl.addWidget(_StylePreviewCanvas(key, accent_hex=self._accent_hex))
+
+            nr = QHBoxLayout()
+            nlbl = QLabel(name)
+            nlbl.setStyleSheet("font-size: 15px; font-weight: 800; color: #F3F5F8;")
+            blbl = QLabel(badge_txt)
+            if key == "minimal":
+                blbl.setStyleSheet(
+                    f"background: rgba(245, 197, 66, 0.16); color: {self._accent_hex}; "
+                    f"border: 1px solid rgba(245, 197, 66, 0.45); border-radius: 9px; "
+                    f"padding: 2px 8px; font-size: 10.5px; font-weight: 700;"
+                )
+            else:
+                blbl.setStyleSheet(
+                    "background: rgba(148, 163, 184, 0.14); color: #94A3B8; "
+                    "border: 1px solid rgba(148, 163, 184, 0.28); border-radius: 9px; "
+                    "padding: 2px 8px; font-size: 10.5px; font-weight: 600;"
+                )
+            nr.addWidget(nlbl)
+            nr.addStretch(1)
+            nr.addWidget(blbl)
+            cl.addLayout(nr)
+
+            dlbl = QLabel(desc)
+            dlbl.setWordWrap(True)
+            dlbl.setStyleSheet("font-size: 11.5px; color: #94A3B8; line-height: 1.5;")
+            cl.addWidget(dlbl, 1)
+
+            self._cards[key] = card
+            cards_row.addWidget(card, 1)
+        root.addLayout(cards_row, 1)
+
+        # Bottom action row + maziyar.tech link
+        foot = QHBoxLayout()
+        foot.setSpacing(10)
+        site_btn = QPushButton(SITE_DISPLAY)
+        site_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        site_btn.setStyleSheet(
+            "QPushButton { background: transparent; border: none; color: #64748B; "
+            "font-size: 11.5px; font-weight: 600; padding: 4px 6px; }"
+            f"QPushButton:hover {{ color: {self._accent_hex}; }}"
+        )
+        site_btn.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(SITE_URL)))
+        foot.addWidget(site_btn)
+        foot.addStretch(1)
+
+        self._confirm_btn = QPushButton("ادامه با سبک «مینیمالیسم»")
+        self._confirm_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._confirm_btn.setFixedHeight(38)
+        self._confirm_btn.setStyleSheet(
+            f"QPushButton {{ background-color: {self._accent_hex}; color: #11141B; border: none; "
+            "border-radius: 10px; padding: 0 22px; font-size: 13px; font-weight: 800; }"
+            "QPushButton:hover { background-color: #FDE047; }"
+        )
+        self._confirm_btn.clicked.connect(self.accept)
+        foot.addWidget(self._confirm_btn)
+        root.addLayout(foot)
+
+        self._select(self.selected_style)
+
+    def _select(self, key: str) -> None:
+        self.selected_style = key
+        for k, card in self._cards.items():
+            if k == key:
+                card.setStyleSheet(
+                    f"QFrame#StyleCard {{ background-color: #161B26; border: 2px solid {self._accent_hex}; border-radius: 14px; }}"
+                )
+            else:
+                card.setStyleSheet(
+                    "QFrame#StyleCard { background-color: #121620; border: 1px solid #232938; border-radius: 14px; }"
+                )
+        label = "مینیمالیسم" if key == "minimal" else "مدرن"
+        self._confirm_btn.setText(f"ادامه با سبک «{label}»")
 
 
 # ---------------------------------------------------------------------- Rounded Chat Bubbles (QListView)
@@ -1320,7 +1643,7 @@ def make_default_account_dict(
         "color": color,
         "url": "",
         "session_override": "",
-        "auto_repeat": False,
+        "auto_repeat": True,
         "repeat_count": 3,
         "repeat_window": 60,
         "repeat_cooldown": 120,
@@ -1358,7 +1681,7 @@ class AccountRuntime:
     color: str
     url: str = ""
     session_override: str = ""
-    auto_repeat: bool = False
+    auto_repeat: bool = True
     repeat_count: int = 3
     repeat_window: int = 60
     repeat_cooldown: int = 120
@@ -1384,6 +1707,8 @@ class AccountRuntime:
     unread_shared_count: int = 0
     voice_speakers: List[Dict[str, Any]] = field(default_factory=list)
     voice_live_activity: List[Dict[str, Any]] = field(default_factory=list)
+    mic_state: Dict[str, Any] = field(default_factory=dict)
+    my_mic_level: float = 0.0
     room_title: str = ""
     is_connected: bool = False
     is_connecting: bool = False
@@ -1415,7 +1740,7 @@ class AccountRuntime:
             color=col,
             url=str(data.get("url") or ""),
             session_override=str(data.get("session_override") or ""),
-            auto_repeat=bool(data.get("auto_repeat", False)),
+            auto_repeat=bool(data.get("auto_repeat", True)),
             repeat_count=max(2, min(20, int(data.get("repeat_count", 3)))),
             repeat_window=max(5, min(600, int(data.get("repeat_window", 60)))),
             repeat_cooldown=max(0, min(600, int(data.get("repeat_cooldown", 120)))),
@@ -1593,7 +1918,7 @@ class WatcherWorker(QObject):
         log_path: Optional[Path],
         auto_reconnect: bool,
         debug: bool,
-        auto_repeat: bool = False,
+        auto_repeat: bool = True,
         repeat_count: int = 3,
         repeat_window: float = 60.0,
         repeat_cooldown: float = 120.0,
@@ -1685,6 +2010,31 @@ class WatcherWorker(QObject):
             return False
         return self._watcher.refresh_shared_content()
 
+    def set_hand_raised(self, raised: bool) -> bool:
+        if self._watcher is None:
+            return False
+        return self._watcher.set_hand_raised(raised)
+
+    def connect_my_mic(self) -> Optional[str]:
+        if self._watcher is None:
+            return "ابتدا باید به کلاس متصل باشید."
+        return self._watcher.connect_my_mic()
+
+    def set_my_mic_muted(self, muted: bool) -> bool:
+        if self._watcher is None:
+            return False
+        return self._watcher.set_my_mic_muted(muted)
+
+    def disconnect_my_mic(self) -> bool:
+        if self._watcher is None:
+            return False
+        return self._watcher.disconnect_my_mic()
+
+    def send_mic_audio_flv_payload(self, flv_payload: bytes, rms: float = 0.0) -> bool:
+        if self._watcher is None:
+            return False
+        return self._watcher.send_mic_audio_flv_payload(flv_payload, rms)
+
     def _on_event(self, event_type: str, payload: Dict[str, Any]) -> None:
         self.event_received.emit(self.account_id, self.run_id, event_type, payload)
 
@@ -1774,6 +2124,13 @@ class ChatWatcherWindow(QMainWindow):
         self.accent_name = self.settings.get("accent_theme", "yellow")
         if self.accent_name not in ACCENT_OVERRIDES:
             self.accent_name = "yellow"
+        raw_style = str(self.settings.get("ui_style", "") or "").strip().lower()
+        self.ui_style_chosen: bool = bool(self.settings.get("ui_style_chosen", False))
+        if raw_style in ("minimal", "modern"):
+            self.ui_style: str = raw_style
+        else:
+            self.ui_style = "minimal"
+        self._settings_cat: str = "bot"
 
         self.setWindowTitle(APP_NAME)
         self.setWindowIcon(make_app_icon(self._t()["accent"]))
@@ -1834,6 +2191,13 @@ class ChatWatcherWindow(QMainWindow):
             self.audio_mixer.set_active_account_only(bool(self.settings.get("voice_active_account_only", True)))
             self.audio_mixer.speakers_changed.connect(self._on_mixer_speakers_changed)
 
+        # Outbound live VoIP microphone capturer & Nellymoser encoder (22050 Hz Mono)
+        self.mic_publisher = LiveClassMicPublisher(self) if LiveClassMicPublisher is not None else None
+        if self.mic_publisher is not None:
+            self.mic_publisher.encoded_packet.connect(self._on_mic_encoded_packet)
+            self.mic_publisher.level_changed.connect(self._on_mic_level_changed)
+            self.mic_publisher.error_occurred.connect(self._on_mic_capture_error)
+
         self._build_ui()
         self._toast = FloatingToastBanner(self, self._t)
         self._build_tray()
@@ -1848,7 +2212,7 @@ class ChatWatcherWindow(QMainWindow):
 
         # Open on Live Chat if URL or saved old chats exist; otherwise Connection page
         self._switch_page(0 if (self.url_edit.text().strip() or self._cur_acc.messages) else 1)
-        self._apply_responsive_layout()
+        self._apply_ui_style_layout()
         self._ui_ready = True
 
     def show_toast(self, message: str, kind: str = "success", duration_ms: int = 2300) -> None:
@@ -1926,15 +2290,47 @@ class ChatWatcherWindow(QMainWindow):
 
     def _apply_window_blur(self) -> None:
         if sys.platform == "win32" and self.testAttribute(Qt.WidgetAttribute.WA_WState_Created):
-            enable_windows_blur(int(self.winId()), is_dark=(self.theme_name == "dark"))
+            enable_windows_blur(
+                int(self.winId()),
+                is_dark=(self.theme_name == "dark"),
+                blur_behind=(self.ui_style != "minimal"),
+            )
 
     def showEvent(self, event) -> None:  # noqa: N802
         super().showEvent(event)
         self._apply_window_blur()
 
+    def _open_developer_site(self) -> None:
+        QDesktopServices.openUrl(QUrl(SITE_URL))
+
+    def maybe_show_first_launch_style_picker(self) -> None:
+        """Ask new Windows users to pick Minimalism vs Modern on first launch, then remember it."""
+        if self.ui_style_chosen:
+            return
+        t = self._t()
+        dlg = StyleChooserDialog(
+            initial_style=self.ui_style,
+            accent_hex=str(t.get("accent_soft") or "#F5C542"),
+            parent=self,
+        )
+        dlg.exec()
+        chosen = dlg.selected_style if dlg.selected_style in ("minimal", "modern") else "minimal"
+        self.ui_style_chosen = True
+        self._set_ui_style(chosen, persist=True, show_feedback=True)
+
     def _t(self) -> Dict[str, Any]:
         resolved = dict(THEMES[self.theme_name])
         resolved.update(ACCENT_OVERRIDES[self.accent_name][self.theme_name])
+        if self.ui_style == "minimal":
+            resolved.update(THEMES_MINIMAL[self.theme_name])
+            if self.accent_name == "yellow" and self.theme_name == "dark":
+                resolved["accent"] = "#F5C542"
+                resolved["accent_soft"] = "#F5C542"
+                resolved["nav_active_a"] = "#F5C542"
+                resolved["nav_active_b"] = "#EAB308"
+                resolved["toggle_on"] = "#F5C542"
+        else:
+            resolved["minimal"] = False
         return resolved
 
     # ------------------------------------------------------------------ UI Build
@@ -2023,8 +2419,17 @@ class ChatWatcherWindow(QMainWindow):
         sb_lay.setContentsMargins(0, 2, 0, 2)
         sb_lay.setSpacing(5)
 
-        # Compact Multi-Account Switcher Card (always-on active accounts list)
+        # Compact Multi-Account Switcher Card (Modern mode) + Sleek 1-row Dropdown Pill (Minimal mode)
+        self._sb_min_acc_btn = QPushButton("● اکانت ۱  ▾")
+        self._sb_min_acc_btn.setObjectName("GlassBtn")
+        self._sb_min_acc_btn.setFixedHeight(34)
+        self._sb_min_acc_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._sb_min_acc_btn.setToolTip("جابه‌جایی، افزودن یا مدیریت اکانت‌ها")
+        self._sb_min_acc_btn.clicked.connect(self._show_header_account_menu)
+        sb_lay.addWidget(self._sb_min_acc_btn)
+
         acc_card = GlassCard(self._t, radius=13)
+        self._sb_acc_card = acc_card
         ac_lay = QVBoxLayout(acc_card)
         ac_lay.setContentsMargins(9, 8, 9, 8)
         ac_lay.setSpacing(6)
@@ -2137,8 +2542,15 @@ class ChatWatcherWindow(QMainWindow):
 
         sb_lay.addStretch(1)
 
-        # Network Status Glass Card
+        # Network Status Glass Card (Modern) + Compact 1-line Status Pill (Minimal)
+        self._sb_min_net_pill = QLabel("● Wi-Fi • مستقیم")
+        self._sb_min_net_pill.setObjectName("IpChip")
+        self._sb_min_net_pill.setFixedHeight(28)
+        self._sb_min_net_pill.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        sb_lay.addWidget(self._sb_min_net_pill)
+
         net_card = GlassCard(self._t, radius=14)
+        self._sb_net_card = net_card
         nl = QVBoxLayout(net_card)
         nl.setContentsMargins(12, 10, 12, 10)
         nl.setSpacing(5)
@@ -2226,6 +2638,15 @@ class ChatWatcherWindow(QMainWindow):
         bottom_row.addWidget(self.tray_btn, 1)
 
         lay.addLayout(bottom_row)
+
+        # Subtle clickable developer website link (visible across all Windows pages)
+        self.sb_site_btn = QPushButton(SITE_DISPLAY)
+        self.sb_site_btn.setObjectName("SiteLinkBtn")
+        self.sb_site_btn.setFixedHeight(22)
+        self.sb_site_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.sb_site_btn.setToolTip(f"وب‌سایت توسعه‌دهنده — {SITE_URL}")
+        self.sb_site_btn.clicked.connect(self._open_developer_site)
+        lay.addWidget(self.sb_site_btn, 0, Qt.AlignmentFlag.AlignCenter)
         return sidebar
 
     def _build_center_workspace(self) -> QWidget:
@@ -2255,10 +2676,18 @@ class ChatWatcherWindow(QMainWindow):
         self.header_account_pill.clicked.connect(self._show_header_account_menu)
         hl.addWidget(self.header_account_pill, 0, Qt.AlignmentFlag.AlignVCenter)
 
-        self.title_lbl = QLabel("گفتگوهای زنده")
+        title_col = QVBoxLayout()
+        title_col.setContentsMargins(0, 0, 0, 0)
+        title_col.setSpacing(0)
+        self.title_lbl = QLabel("چت زنده")
         self.title_lbl.setObjectName("HeaderTitle")
         self.title_lbl.setMinimumWidth(0)
-        hl.addWidget(self.title_lbl)
+        self.header_sub_lbl = QLabel("")
+        self.header_sub_lbl.setObjectName("MiniMeta")
+        self.header_sub_lbl.setVisible(False)
+        title_col.addWidget(self.title_lbl)
+        title_col.addWidget(self.header_sub_lbl)
+        hl.addLayout(title_col)
 
         self.state_pill = QLabel("قطع")
         self.state_pill.setObjectName("StatePill")
@@ -2267,6 +2696,32 @@ class ChatWatcherWindow(QMainWindow):
         hl.addWidget(self.state_pill, 0, Qt.AlignmentFlag.AlignVCenter)
 
         hl.addStretch(1)
+
+        # Top-of-window Quick Design Style Switcher ("مینیمالیسم" | "مدرن")
+        self.style_capsule = QFrame()
+        self.style_capsule.setObjectName("ThemeCapsule")
+        self.style_capsule.setFixedHeight(28)
+        sc_lay = QHBoxLayout(self.style_capsule)
+        sc_lay.setContentsMargins(2, 2, 2, 2)
+        sc_lay.setSpacing(2)
+        self.top_style_minimal_btn = QPushButton("مینیمالیسم")
+        self.top_style_minimal_btn.setObjectName("StyleSegBtn")
+        self.top_style_minimal_btn.setCheckable(True)
+        self.top_style_minimal_btn.setFixedHeight(22)
+        self.top_style_minimal_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.top_style_minimal_btn.setToolTip("نمای خلوت و تمام‌عرض (مینیمالیسم)")
+        self.top_style_minimal_btn.clicked.connect(lambda: self._set_ui_style("minimal"))
+
+        self.top_style_modern_btn = QPushButton("مدرن")
+        self.top_style_modern_btn.setObjectName("StyleSegBtn")
+        self.top_style_modern_btn.setCheckable(True)
+        self.top_style_modern_btn.setFixedHeight(22)
+        self.top_style_modern_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.top_style_modern_btn.setToolTip("نمای کلاسیک شیشه‌ای با پنل کناری (مدرن)")
+        self.top_style_modern_btn.clicked.connect(lambda: self._set_ui_style("modern"))
+        sc_lay.addWidget(self.top_style_minimal_btn)
+        sc_lay.addWidget(self.top_style_modern_btn)
+        hl.addWidget(self.style_capsule, 0, Qt.AlignmentFlag.AlignVCenter)
 
         self.header_timer_pill = QPushButton("01:00:00")
         self.header_timer_pill.setObjectName("TimerPill")
@@ -2302,6 +2757,39 @@ class ChatWatcherWindow(QMainWindow):
         voice_group.addWidget(self.header_voice_btn)
         voice_group.addWidget(self.header_voice_menu_btn)
         hl.addLayout(voice_group)
+
+        # Raise Hand (Request Speaking Permission) & Live Mic Controls (shown when connected)
+        mic_group = QHBoxLayout()
+        mic_group.setContentsMargins(0, 0, 0, 0)
+        mic_group.setSpacing(3)
+
+        self.header_hand_btn = QPushButton("✋ اجازه صحبت")
+        self.header_hand_btn.setObjectName("GeminiHeaderBtn")
+        self.header_hand_btn.setFixedHeight(28)
+        self.header_hand_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.header_hand_btn.setToolTip("درخواست اجازه صحبت از میزبان (بالا بردن / پایین آوردن دست)")
+        self.header_hand_btn.clicked.connect(self._toggle_raise_hand)
+
+        self.header_mic_btn = QPushButton(" میکروفون")
+        self.header_mic_btn.setObjectName("GeminiHeaderBtn")
+        self.header_mic_btn.setFixedHeight(28)
+        self.header_mic_btn.setIconSize(QSize(14, 14))
+        self.header_mic_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.header_mic_btn.setToolTip("اتصال میکروفون / قطع و وصل صدا پس از گرفتن دسترسی از میزبان")
+        self.header_mic_btn.clicked.connect(self._on_header_mic_clicked)
+
+        self.header_mic_disc_btn = QPushButton("✕")
+        self.header_mic_disc_btn.setObjectName("MiniIconBtn")
+        self.header_mic_disc_btn.setFixedSize(24, 28)
+        self.header_mic_disc_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.header_mic_disc_btn.setToolTip("قطع کامل اتصال میکروفون")
+        self.header_mic_disc_btn.clicked.connect(self._disconnect_my_mic)
+        self.header_mic_disc_btn.setVisible(False)
+
+        mic_group.addWidget(self.header_hand_btn)
+        mic_group.addWidget(self.header_mic_btn)
+        mic_group.addWidget(self.header_mic_disc_btn)
+        hl.addLayout(mic_group)
 
         self.header_gemini_btn = QPushButton(" دستیار جمنای")
         self.header_gemini_btn.setObjectName("GeminiHeaderBtn")
@@ -2621,6 +3109,45 @@ class ChatWatcherWindow(QMainWindow):
         fs_lay.addLayout(jump_row)
 
         lay.addWidget(feed_stack, 1)
+
+        # Minimal Mode 1-row Quick Bot Control Strip right above Compose Bar (replaces 240px left drawer)
+        self._min_bot_strip = QFrame()
+        self._min_bot_strip.setObjectName("SubStrip")
+        mbs_lay = QHBoxLayout(self._min_bot_strip)
+        mbs_lay.setContentsMargins(16, 6, 16, 6)
+        mbs_lay.setSpacing(10)
+
+        self.min_repeat_chk = GlassToggle(self._t)
+        self.min_repeat_chk.toggled.connect(self._on_min_bot_repeat_toggled)
+        self.min_repeat_lbl = QLabel("پیام خودکار")
+        self.min_repeat_lbl.setObjectName("FieldLabel")
+        self.min_repeat_meta = QLabel("")
+        self.min_repeat_meta.setObjectName("MiniMeta")
+
+        sep_lbl = QLabel("|")
+        sep_lbl.setObjectName("MiniMeta")
+
+        self.min_greet_chk = GlassToggle(self._t)
+        self.min_greet_chk.toggled.connect(self._on_min_bot_greet_toggled)
+        self.min_greet_lbl = QLabel("پیام ورود")
+        self.min_greet_lbl.setObjectName("FieldLabel")
+
+        self.min_bot_gear_btn = QPushButton("تنظیم ربات")
+        self.min_bot_gear_btn.setObjectName("GlassBtn")
+        self.min_bot_gear_btn.setFixedHeight(24)
+        self.min_bot_gear_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.min_bot_gear_btn.clicked.connect(lambda: (self._set_settings_category("bot"), self._switch_page(6)))
+
+        mbs_lay.addWidget(self.min_repeat_chk)
+        mbs_lay.addWidget(self.min_repeat_lbl)
+        mbs_lay.addWidget(self.min_repeat_meta)
+        mbs_lay.addWidget(sep_lbl)
+        mbs_lay.addWidget(self.min_greet_chk)
+        mbs_lay.addWidget(self.min_greet_lbl)
+        mbs_lay.addStretch(1)
+        mbs_lay.addWidget(self.min_bot_gear_btn)
+        self._min_bot_strip.setVisible(False)
+        lay.addWidget(self._min_bot_strip)
 
         # Bottom Compose Bar (matching mockup!)
         comp_wrap = QFrame()
@@ -3041,8 +3568,34 @@ class ChatWatcherWindow(QMainWindow):
         lay.setContentsMargins(18, 16, 18, 16)
         lay.setSpacing(14)
 
+        # Minimal Mode Categorized Settings Bar (eliminates endless vertical scroll wall)
+        self._settings_cat_bar = QFrame()
+        self._settings_cat_bar.setObjectName("SubStrip")
+        scb_lay = QHBoxLayout(self._settings_cat_bar)
+        scb_lay.setContentsMargins(0, 0, 0, 10)
+        scb_lay.setSpacing(6)
+        self._settings_cat_btns: Dict[str, QPushButton] = {}
+        for ckey, clabel in (
+            ("bot", "پیام خودکار و ربات"),
+            ("pref", "ظاهر، سبک و اعلان‌ها"),
+            ("gemini", "دستیار جمنای"),
+            ("log", "گزارش و پیشرفته"),
+            ("all", "نمایش همه"),
+        ):
+            cb_btn = QPushButton(clabel)
+            cb_btn.setObjectName("FilterPill")
+            cb_btn.setCheckable(True)
+            cb_btn.setChecked(ckey == self._settings_cat)
+            cb_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            cb_btn.clicked.connect(lambda _=False, k=ckey: self._set_settings_category(k))
+            self._settings_cat_btns[ckey] = cb_btn
+            scb_lay.addWidget(cb_btn)
+        scb_lay.addStretch(1)
+        lay.addWidget(self._settings_cat_bar)
+
         # Auto-Repeat Detailed Settings
         c_bot = GlassCard(self._t, radius=14)
+        self._set_card_bot = c_bot
         lb = QVBoxLayout(c_bot)
         lb.setContentsMargins(18, 16, 18, 16)
         lb.setSpacing(10)
@@ -3088,12 +3641,36 @@ class ChatWatcherWindow(QMainWindow):
 
         # Preferences
         c_pref = GlassCard(self._t, radius=14)
+        self._set_card_pref = c_pref
         lp = QVBoxLayout(c_pref)
         lp.setContentsMargins(18, 16, 18, 16)
         lp.setSpacing(8)
-        sp_t = QLabel("اعلان‌ها و رفتار برنامه")
+        sp_t = QLabel("ظاهر، سبک طراحی و اعلان‌ها")
         sp_t.setObjectName("SectionTitle")
         lp.addWidget(sp_t)
+
+        # Design Style Row ("مینیمالیسم" | "مدرن")
+        style_ctrl = QWidget()
+        style_ctrl.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        stl = QHBoxLayout(style_ctrl)
+        stl.setContentsMargins(0, 0, 0, 0)
+        stl.setSpacing(6)
+        self.set_style_minimal_btn = QPushButton("مینیمالیسم")
+        self.set_style_minimal_btn.setObjectName("FilterPill")
+        self.set_style_minimal_btn.setCheckable(True)
+        self.set_style_minimal_btn.setMinimumWidth(88)
+        self.set_style_minimal_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.set_style_minimal_btn.clicked.connect(lambda: self._set_ui_style("minimal"))
+
+        self.set_style_modern_btn = QPushButton("مدرن")
+        self.set_style_modern_btn.setObjectName("FilterPill")
+        self.set_style_modern_btn.setCheckable(True)
+        self.set_style_modern_btn.setMinimumWidth(78)
+        self.set_style_modern_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.set_style_modern_btn.clicked.connect(lambda: self._set_ui_style("modern"))
+        stl.addWidget(self.set_style_minimal_btn)
+        stl.addWidget(self.set_style_modern_btn)
+        lp.addWidget(make_setting_row("سبک طراحی رابط کاربری", "جابه‌جایی بین نمای خلوت «مینیمالیسم» و نمای شیشه‌ای «مدرن».", style_ctrl))
 
         accent_ctrl = QWidget()
         accent_ctrl.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
@@ -3179,6 +3756,7 @@ class ChatWatcherWindow(QMainWindow):
 
         # Gemini Live Settings Card (API key stored securely with DPAPI, ALWAYS routed via VPN)
         c_gem = GlassCard(self._t, radius=14)
+        self._set_card_gemini = c_gem
         lgm = QVBoxLayout(c_gem)
         lgm.setContentsMargins(18, 16, 18, 16)
         lgm.setSpacing(10)
@@ -3191,7 +3769,7 @@ class ChatWatcherWindow(QMainWindow):
         gm_hdr.addWidget(self.gemini_vpn_badge)
         lgm.addLayout(gm_hdr)
 
-        key_lbl = QLabel("کلید API جمنای (ذخیره امن با Windows DPAPI)")
+        key_lbl = QLabel("کلید API جمنای (ذخیره امن روی ویندوز)")
         key_lbl.setObjectName("FieldLabel")
         lgm.addWidget(key_lbl)
         key_row = QHBoxLayout()
@@ -3287,6 +3865,7 @@ class ChatWatcherWindow(QMainWindow):
 
         # Log Card
         c_log = GlassCard(self._t, radius=14)
+        self._set_card_log = c_log
         ll = QVBoxLayout(c_log)
         ll.setContentsMargins(18, 16, 18, 16)
         ll.setSpacing(10)
@@ -3296,7 +3875,7 @@ class ChatWatcherWindow(QMainWindow):
 
         self.log_chk = GlassToggle(self._t)
         self.log_chk.toggled.connect(self._on_log_toggled)
-        ll.addWidget(make_setting_row("ذخیره خودکار در فایل UTF-8", "ثبت همه‌ی پیام‌ها در فایل متنی.", self.log_chk))
+        ll.addWidget(make_setting_row("ذخیره خودکار چت‌ها در فایل متنی", "ثبت خودکار پیام‌های دریافتی در یک فایل متنی.", self.log_chk))
         p_row = QHBoxLayout()
         p_row.setSpacing(8)
         self.log_path_edit = QLineEdit()
@@ -3315,9 +3894,9 @@ class ChatWatcherWindow(QMainWindow):
 
         self.debug_chk = GlassToggle(self._t)
         self.debug_chk.toggled.connect(
-            lambda on: (self._persist_settings(), self.show_toast("حالت Debug پروتکل فعال شد" if on else "حالت Debug پروتکل غیرفعال شد", "success" if on else "info"))
+            lambda on: (self._persist_settings(), self.show_toast("گزارش فنی اتصال فعال شد" if on else "گزارش فنی اتصال غیرفعال شد", "success" if on else "info"))
         )
-        ll.addWidget(make_setting_row("حالت Debug پروتکل", "ثبت پیام‌های فنی WebSocket.", self.debug_chk))
+        ll.addWidget(make_setting_row("ثبت گزارش فنی اتصال", "نمایش جزئیات فنی ارتباط با سرور برای عیب‌یابی.", self.debug_chk))
 
         self.sys_log = QTextBrowser()
         self.sys_log.setObjectName("SysLog")
@@ -3331,6 +3910,23 @@ class ChatWatcherWindow(QMainWindow):
         cl_row.addWidget(cb)
         ll.addLayout(cl_row)
         lay.addWidget(c_log)
+
+        # About & Developer Website Footer Card (maziyar.tech)
+        c_about = GlassCard(self._t, radius=12)
+        ab_lay = QHBoxLayout(c_about)
+        ab_lay.setContentsMargins(16, 11, 16, 11)
+        ab_lay.setSpacing(10)
+        ab_lbl = QLabel(f"{APP_NAME}  •  نسخه {APP_VERSION}")
+        ab_lbl.setObjectName("MiniMeta")
+        ab_site = QPushButton(SITE_DISPLAY)
+        ab_site.setObjectName("SiteLinkBtn")
+        ab_site.setCursor(Qt.CursorShape.PointingHandCursor)
+        ab_site.setToolTip(f"مشاهده وب‌سایت — {SITE_URL}")
+        ab_site.clicked.connect(self._open_developer_site)
+        ab_lay.addWidget(ab_lbl)
+        ab_lay.addStretch(1)
+        ab_lay.addWidget(ab_site)
+        lay.addWidget(c_about)
 
         lay.addStretch(1)
         return self._wrap_scroll(inner)
@@ -3436,7 +4032,7 @@ class ChatWatcherWindow(QMainWindow):
             if self._gemini_drawer.width() != gd_w:
                 self._gemini_drawer.setFixedWidth(gd_w)
         if hasattr(self, "_smart_drawer"):
-            want_smart = (not self._gemini_drawer_open) and (w >= 1040)
+            want_smart = (self.ui_style == "modern") and (not self._gemini_drawer_open) and (w >= 1040)
             if self._smart_drawer.isVisible() != want_smart:
                 self._smart_drawer.setVisible(want_smart)
 
@@ -3498,7 +4094,10 @@ class ChatWatcherWindow(QMainWindow):
         self.brand_icon_lbl.setPixmap(make_brand_pixmap(34))
         for i, btn in enumerate(self.nav_buttons):
             active = btn.isChecked()
-            col = t["nav_active_fg"] if active else t["text_sec"]
+            if self.ui_style == "minimal":
+                col = t["accent_soft"] if active else t["text_sec"]
+            else:
+                col = t["nav_active_fg"] if active else t["text_sec"]
             weight = 700 if active else 500
             self._nav_icon_labels[i].setPixmap(make_line_icon(self._nav_icon_names[i], col, 18).pixmap(18, 18))
             self._nav_text_labels[i].setStyleSheet(
@@ -3520,6 +4119,13 @@ class ChatWatcherWindow(QMainWindow):
 
         self.accent_green_btn.setChecked(self.accent_name == "green")
         self.accent_yellow_btn.setChecked(self.accent_name == "yellow")
+        is_min = self.ui_style == "minimal"
+        if hasattr(self, "top_style_minimal_btn"):
+            self.top_style_minimal_btn.setChecked(is_min)
+            self.top_style_modern_btn.setChecked(not is_min)
+        if hasattr(self, "set_style_minimal_btn"):
+            self.set_style_minimal_btn.setChecked(is_min)
+            self.set_style_modern_btn.setChecked(not is_min)
 
         self.tray_btn.setIcon(make_line_icon("tray", t["text_sec"], 16))
         if hasattr(self, "sb_manage_acc_btn"):
@@ -3569,6 +4175,140 @@ class ChatWatcherWindow(QMainWindow):
             self._persist_settings()
             self.show_toast("رنگ تم سبز زمردی فعال شد" if accent == "green" else "رنگ تم طلایی فعال شد", "success")
 
+    def _set_ui_style(self, style: str, *, persist: bool = True, show_feedback: bool = True) -> None:
+        norm = "minimal" if str(style).strip().lower() == "minimal" else "modern"
+        changed = (norm != self.ui_style) or (not self.ui_style_chosen)
+        self.ui_style = norm
+        self.ui_style_chosen = True
+        self._apply_theme(self.theme_name)
+        self._apply_window_blur()
+        self._apply_ui_style_layout()
+        if persist:
+            self._persist_settings()
+        if show_feedback and changed:
+            lbl = "مینیمالیسم" if norm == "minimal" else "مدرن"
+            self.show_toast(f"سبک طراحی «{lbl}» فعال و ذخیره شد", "success")
+
+    def _set_settings_category(self, cat: str) -> None:
+        self._settings_cat = cat if cat in ("bot", "pref", "gemini", "log", "all") else "all"
+        if hasattr(self, "_settings_cat_btns"):
+            for k, btn in self._settings_cat_btns.items():
+                btn.setChecked(k == self._settings_cat)
+        self._sync_settings_card_visibility()
+
+    def _sync_settings_card_visibility(self) -> None:
+        if not hasattr(self, "_set_card_bot"):
+            return
+        is_min = self.ui_style == "minimal"
+        if hasattr(self, "_settings_cat_bar"):
+            self._settings_cat_bar.setVisible(is_min)
+        cat = self._settings_cat if is_min else "all"
+        self._set_card_bot.setVisible(cat in ("bot", "all"))
+        self._set_card_pref.setVisible(cat in ("pref", "all"))
+        self._set_card_gemini.setVisible(cat in ("gemini", "all"))
+        self._set_card_log.setVisible(cat in ("log", "all"))
+
+    def _update_page_header(self, idx: Optional[int] = None) -> None:
+        if not hasattr(self, "title_lbl") or not hasattr(self, "pages"):
+            return
+        cur = self.pages.currentIndex() if idx is None else int(idx)
+        acc = self._cur_acc
+        is_min = self.ui_style == "minimal"
+        meta_map = {
+            0: (acc.room_title or "چت زنده", "مشاهده پیام‌های کلاس و ارسال خودکار"),
+            7: ("تصاویر و اسلاید", "نمایش اسلایدها، PDF و صفحه زنده استاد"),
+            1: ("اتصال و تایمر", "لینک مستقیم اتاق کلاس، کارت شبکه و تایمر"),
+            2: ("کلاس‌ها و ورود خودکار", "برنامه هفتگی و ورود سر ساعت با ساعت ایران"),
+            3: ("آزمون‌ها", "بررسی و شرکت سریع در آزمون‌های وادانا"),
+            4: ("گزارش‌ها", "تاریخچه حضور در کلاس‌ها و پیام‌های ربات"),
+            5: ("دستیار جمنای", "گفتگوی صوتی و تحلیلی زنده"),
+            6: ("تنظیمات و ربات", "کنترل پیام خودکار، سبک طراحی و اعلان‌ها"),
+        }
+        title, sub = meta_map.get(cur, (acc.room_title or "چت زنده", ""))
+        self.title_lbl.setText(title)
+        if hasattr(self, "header_sub_lbl"):
+            self.header_sub_lbl.setText(sub)
+            self.header_sub_lbl.setVisible(is_min and bool(sub))
+
+    def _apply_ui_style_layout(self) -> None:
+        """Apply structural layout differences between Minimalism and Modern modes cleanly."""
+        is_min = self.ui_style == "minimal"
+
+        # 1. Sidebar sleek single-pill vs classic full cards
+        if hasattr(self, "_sb_acc_card"):
+            self._sb_acc_card.setVisible(not is_min)
+        if hasattr(self, "_sb_min_acc_btn"):
+            self._sb_min_acc_btn.setVisible(is_min)
+        if hasattr(self, "_sb_net_card"):
+            self._sb_net_card.setVisible(not is_min)
+        if hasattr(self, "_sb_min_net_pill"):
+            self._sb_min_net_pill.setVisible(is_min)
+
+        # Refine sidebar nav labels cleanly between styles
+        min_labels = {
+            0: "چت زنده",
+            7: "تصاویر و اسلاید",
+            1: "اتصال و تایمر",
+            2: "کلاس‌ها و ورود خودکار",
+            3: "آزمون‌ها",
+            4: "گزارش‌ها",
+            5: "دستیار جمنای",
+            6: "تنظیمات و ربات",
+        }
+        mod_labels = {
+            0: "چت زنده",
+            7: "تصاویر کلاس",
+            1: "اتصال و تایمر",
+            2: "اتوماسیون",
+            3: "آزمون‌ها",
+            4: "گزارشات ربات",
+            5: "Gemini Live",
+            6: "ربات و تنظیمات",
+        }
+        lbl_map = min_labels if is_min else mod_labels
+        for i, pid in enumerate(self._nav_page_ids):
+            if i < len(self._nav_text_labels) and pid in lbl_map:
+                self._nav_text_labels[i].setText(lbl_map[pid])
+
+        # 2. Live Chat: free up Search box & show sleek 1-row Quick Bot strip in Minimal mode
+        if hasattr(self, "_min_bot_strip"):
+            self._min_bot_strip.setVisible(is_min)
+        if hasattr(self, "chat_bot_chip"):
+            self.chat_bot_chip.setVisible(not is_min)
+        if hasattr(self, "header_account_pill"):
+            self.header_account_pill.setVisible(not is_min)
+        if hasattr(self, "search_edit"):
+            self.search_edit.setPlaceholderText("جستجو در پیام‌ها..." if is_min else "جستجو...")
+
+        # 3. Settings category tabs
+        self._sync_settings_card_visibility()
+
+        # 4. Forward style to child tabs
+        for tab_attr in ("automation_tab", "share_tab", "reports_tab", "quizzes_tab", "gemini_tab"):
+            tab = getattr(self, tab_attr, None)
+            if tab is not None and hasattr(tab, "set_ui_style"):
+                try:
+                    tab.set_ui_style(self.ui_style)
+                except Exception:
+                    pass
+
+        # 5. Update header, responsive smart drawer, and account strip
+        self._update_page_header()
+        self._apply_responsive_layout()
+        self._rebuild_account_switchers()
+        self._update_chat_bot_chip()
+        self._refresh_icons()
+
+    def _on_min_bot_repeat_toggled(self, checked: bool) -> None:
+        if self._syncing:
+            return
+        self.repeat_chk.setChecked(bool(checked))
+
+    def _on_min_bot_greet_toggled(self, checked: bool) -> None:
+        if self._syncing:
+            return
+        self.greeting_chk.setChecked(bool(checked))
+
     def _apply_theme(self, name: str) -> None:
         self.theme_name = name
         t = self._t()
@@ -3576,6 +4316,27 @@ class ChatWatcherWindow(QMainWindow):
         cd = arrows["down_dark" if name == "dark" else "down_light"]
         cu = arrows["up_dark" if name == "dark" else "up_light"]
         div_rgba = f"rgba({t['divider'][0]}, {t['divider'][1]}, {t['divider'][2]}, {t['divider'][3]})"
+
+        is_min = self.ui_style == "minimal"
+        if is_min:
+            nav_checked_qss = f"""
+        QPushButton#NavBtn:checked {{
+            background-color: {t['accent_bg']};
+            border: none;
+            border-right: 3px solid {t['accent_soft']};
+            border-radius: 9px;
+            color: {t['accent_soft']};
+            font-weight: 700;
+        }}"""
+        else:
+            nav_checked_qss = f"""
+        QPushButton#NavBtn:checked {{
+            background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
+                stop:0 {t['nav_active_a']}, stop:1 {t['nav_active_b']});
+            border: 1px solid {t['nav_active_border']};
+            color: {t['nav_active_fg']};
+            font-weight: 700;
+        }}"""
 
         qss = f"""
         QMainWindow, QWidget {{
@@ -3682,12 +4443,36 @@ class ChatWatcherWindow(QMainWindow):
             background-color: {t['btn_bg']};
             color: {t['text']};
         }}
-        QPushButton#NavBtn:checked {{
-            background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
-                stop:0 {t['nav_active_a']}, stop:1 {t['nav_active_b']});
-            border: 1px solid {t['nav_active_border']};
-            color: {t['nav_active_fg']};
+        {nav_checked_qss}
+        QPushButton#StyleSegBtn {{
+            background: transparent;
+            border: none;
+            border-radius: 7px;
+            padding: 0 9px;
+            font-size: 11px;
+            font-weight: 600;
+            color: {t['text_sec']};
+        }}
+        QPushButton#StyleSegBtn:hover {{
+            color: {t['text']};
+        }}
+        QPushButton#StyleSegBtn:checked {{
+            background-color: {t['accent_bg']};
+            border: 1px solid {t['accent_border']};
+            color: {t['accent_soft']};
             font-weight: 700;
+        }}
+        QPushButton#SiteLinkBtn {{
+            background: transparent;
+            border: none;
+            padding: 1px 6px;
+            font-family: "Cascadia Code", "Segoe UI", sans-serif;
+            font-size: 11px;
+            font-weight: 600;
+            color: {t['text_muted']};
+        }}
+        QPushButton#SiteLinkBtn:hover {{
+            color: {t['accent_soft']};
         }}
         QPushButton#PowerBtn {{
             background-color: {t['accent_bg']};
@@ -4049,6 +4834,7 @@ class ChatWatcherWindow(QMainWindow):
                     self._dock_gemini_tab("page")
         self._apply_responsive_layout()
         self.pages.setCurrentIndex(idx)
+        self._update_page_header(idx)
         for i, btn in enumerate(self.nav_buttons):
             btn.setChecked(self._nav_page_ids[i] == idx)
         if idx == 0:
@@ -4097,6 +4883,10 @@ class ChatWatcherWindow(QMainWindow):
             self.session_edit.setText(acc.session_override)
             for chk in (self.repeat_chk, self.q_repeat_chk):
                 chk.setChecked(acc.auto_repeat)
+            if hasattr(self, "min_repeat_chk"):
+                self.min_repeat_chk.setChecked(acc.auto_repeat)
+            if hasattr(self, "min_greet_chk"):
+                self.min_greet_chk.setChecked(acc.greeting_enabled)
             for sp, val in (
                 (self.repeat_count_spin, acc.repeat_count), (self.q_rep_count, acc.repeat_count),
                 (self.repeat_window_spin, acc.repeat_window), (self.q_rep_win, acc.repeat_window),
@@ -4140,8 +4930,7 @@ class ChatWatcherWindow(QMainWindow):
         self._sync_header_account_pill()
 
         # Header room title & window title
-        title = acc.room_title or "گفتگوهای زنده"
-        self.title_lbl.setText(title)
+        self._update_page_header()
         if acc.room_title:
             self.setWindowTitle(f"{acc.room_title} ({acc.label}) — {APP_NAME}")
         elif len(self._account_order) > 1:
@@ -4152,6 +4941,10 @@ class ChatWatcherWindow(QMainWindow):
         # Network card & counts
         self.net_title_lbl.setText(acc.net_title)
         self.net_ip_lbl.setText(acc.net_ip)
+        if hasattr(self, "_sb_min_net_pill"):
+            self._sb_min_net_pill.setText(f"● {acc.net_title}")
+        if hasattr(self, "_sb_min_acc_btn"):
+            self._sb_min_acc_btn.setText(f"● {acc.label}  ▾")
         self._update_counts()
 
         # Connect / Disconnect button
@@ -4320,10 +5113,10 @@ class ChatWatcherWindow(QMainWindow):
         row_h = min(108, max(32, len(self._account_order) * 34))
         self._sb_acc_scroll.setFixedHeight(row_h)
 
-        # Also rebuild Live Chat horizontal multi-account tab strip (shown when 2+ accounts exist)
+        # Also rebuild Live Chat horizontal multi-account tab strip (shown in Modern mode when 2+ accounts exist)
         if hasattr(self, "chat_accounts_strip"):
             self._clear_layout_items(self._chat_acc_strip_lay)
-            show_strip = len(self._account_order) > 1
+            show_strip = (len(self._account_order) > 1) and (self.ui_style != "minimal")
             self.chat_accounts_strip.setVisible(show_strip)
             if show_strip:
                 for aid in self._account_order:
@@ -4482,23 +5275,42 @@ class ChatWatcherWindow(QMainWindow):
         acc = self._accounts.get(account_id)
         if acc is None:
             return
-        if len(self._account_order) <= 1:
-            QMessageBox.information(self, "حذف اکانت", "حداقل یک اکانت باید در برنامه باقی بماند.")
-            return
+        is_last = len(self._account_order) <= 1
         extra = "\n(این اکانت هم‌اکنون به کلاس متصل است و ابتدا قطع خواهد شد.)" if acc.is_thread_running() else ""
+        msg = (
+            f"آیا از حذف و پاک‌سازی اکانت «{acc.label}» مطمئن هستید؟\n"
+            f"تمام اطلاعات ورود وادانا، دروس و تاریخچه چت این اکانت پاک شده و یک اکانت خالی جایگزین می‌شود.{extra}"
+            if is_last
+            else f"آیا از حذف کامل اکانت «{acc.label}» و تمام تنظیمات و تاریخچه آن مطمئن هستید؟{extra}"
+        )
         ans = QMessageBox.question(
             self,
-            "حذف اکانت",
-            f"آیا از حذف اکانت «{acc.label}» و تنظیمات آن مطمئن هستید؟{extra}",
+            "حذف و پاک‌سازی اکانت" if is_last else "حذف اکانت",
+            msg,
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
         )
         if ans != QMessageBox.StandardButton.Yes:
             return
+        deleted_label = acc.label
         if acc.is_thread_running():
             self._disconnect_account(account_id, manual=True, reason="حذف اکانت")
             if acc.thread is not None and acc.thread.isRunning():
                 acc.thread.wait(2500)
+        try:
+            self.chat_history.clear_account_history(account_id)
+            self.chat_history.save(force=True)
+        except Exception:
+            pass
+        if is_last:
+            # Create a brand-new clean default account before removing the old one
+            fresh_id = f"acc_{uuid.uuid4().hex[:8]}"
+            fresh_raw = make_default_account_dict(fresh_id, "اکانت ۱", ACCOUNT_COLORS[0])
+            fresh_rt = AccountRuntime.from_dict(fresh_raw, fallback_idx=0)
+            self._accounts[fresh_id] = fresh_rt
+            self._account_order.append(fresh_id)
+            if hasattr(self, "automation_tab"):
+                self.automation_tab.add_account(fresh_raw, switch=False)
         if hasattr(self, "automation_tab"):
             self.automation_tab.remove_account(account_id)
         if hasattr(self, "quizzes_tab"):
@@ -4506,7 +5318,7 @@ class ChatWatcherWindow(QMainWindow):
         self._accounts.pop(account_id, None)
         if account_id in self._account_order:
             self._account_order.remove(account_id)
-        if self.active_account_id == account_id:
+        if self.active_account_id == account_id or self.active_account_id not in self._accounts:
             self.active_account_id = self._account_order[0]
             self._load_active_account_to_ui()
             if hasattr(self, "automation_tab"):
@@ -4516,7 +5328,13 @@ class ChatWatcherWindow(QMainWindow):
         else:
             self._sync_active_account_chrome()
         self._persist_settings()
-        self._append_log("warn", f"اکانت «{acc.label}» حذف شد.")
+        toast_msg = (
+            f"اکانت «{deleted_label}» حذف و بازنشانی شد"
+            if is_last
+            else f"اکانت «{deleted_label}» با موفقیت حذف شد"
+        )
+        self._append_log("warn", toast_msg)
+        self.show_toast(toast_msg, kind="success")
 
     def _show_account_context_menu(self, account_id: str, global_pos: QPoint) -> None:
         acc = self._accounts.get(account_id)
@@ -4530,8 +5348,7 @@ class ChatWatcherWindow(QMainWindow):
         a_auto = menu.addAction("توقف ورود خودکار" if auto_on else "فعال‌سازی ورود خودکار")
         menu.addSeparator()
         a_ren = menu.addAction("تغییر نام اکانت")
-        a_del = menu.addAction("حذف اکانت")
-        a_del.setEnabled(len(self._account_order) > 1)
+        a_del = menu.addAction("حذف و پاک‌سازی اکانت" if len(self._account_order) <= 1 else "حذف اکانت")
 
         chosen = menu.exec(global_pos)
         if chosen == a_sel:
@@ -4562,12 +5379,16 @@ class ChatWatcherWindow(QMainWindow):
             actions[act] = aid
         menu.addSeparator()
         a_add = menu.addAction("+ افزودن اکانت جدید")
+        cur_lbl = self._cur_acc.label
+        a_del = menu.addAction(f"🗑 حذف اکانت «{cur_lbl}»")
         a_mgr = menu.addAction("مدیریت همزمان همه اکانت‌ها")
         chosen = menu.exec(self.header_account_pill.mapToGlobal(QPoint(0, self.header_account_pill.height() + 4)))
         if chosen in actions:
             self._switch_account(actions[chosen])
         elif chosen == a_add:
             self._add_account_dialog()
+        elif chosen == a_del:
+            self._delete_account_dialog(self.active_account_id)
         elif chosen == a_mgr:
             self._open_all_accounts_manager()
 
@@ -4667,6 +5488,8 @@ class ChatWatcherWindow(QMainWindow):
             "auto_scroll": self.autoscroll_chk.isChecked(),
             "theme": self.theme_name,
             "accent_theme": self.accent_name,
+            "ui_style": self.ui_style,
+            "ui_style_chosen": self.ui_style_chosen,
             "font_size": int(self.settings.get("font_size", 10)),
             "debug_protocol": self.debug_chk.isChecked(),
             "receive_screen_share": bool(self.settings.get("receive_screen_share", True)),
@@ -6407,6 +7230,27 @@ class ChatWatcherWindow(QMainWindow):
         gr_on = acc.greeting_enabled and bool(acc.greeting_text.strip())
         rs = acc.repeat_live_status or {}
         rstate = str(rs.get("state") or "")
+        # Sync sleek minimal 1-row Quick Bot strip inside Live Chat
+        if hasattr(self, "min_repeat_chk"):
+            self._syncing = True
+            try:
+                self.min_repeat_chk.setChecked(rep_on)
+                self.min_greet_chk.setChecked(acc.greeting_enabled)
+            finally:
+                self._syncing = False
+            if rep_on:
+                if rstate == "counting":
+                    cnt = int(rs.get("count") or 0)
+                    thr = int(rs.get("threshold") or acc.repeat_count)
+                    txt = str(rs.get("text") or "")[:12]
+                    self.min_repeat_meta.setText(f"(«{txt}» {cnt}/{thr})")
+                elif rstate == "cooldown" and int(rs.get("cooldown_remaining") or 0) > 0:
+                    self.min_repeat_meta.setText(f"(مکث {int(rs['cooldown_remaining'])}ث)")
+                else:
+                    self.min_repeat_meta.setText(f"({acc.repeat_count} تکرار در {acc.repeat_window}ث)")
+            else:
+                self.min_repeat_meta.setText("(خاموش)")
+
         if not rep_on and not gr_on:
             self.chat_bot_chip.setText("🤖 پیام خودکار: خاموش")
             self.chat_bot_chip.setStyleSheet("")
@@ -6569,6 +7413,10 @@ class ChatWatcherWindow(QMainWindow):
         acc.current_state = "disconnected"
         acc.voice_speakers.clear()
         acc.voice_live_activity.clear()
+        acc.mic_state = {}
+        acc.my_mic_level = 0.0
+        if self.mic_publisher is not None and self.mic_publisher.active_account_id() == account_id:
+            self.mic_publisher.stop()
         if self.audio_mixer is not None:
             self.audio_mixer.clear_account(account_id)
         if account_id == self.active_account_id:
@@ -6724,6 +7572,36 @@ class ChatWatcherWindow(QMainWindow):
 
         elif event_type == "voice_speakers":
             acc.voice_speakers = list(payload.get("speakers") or [])
+            if is_active_view:
+                self._update_voice_ui()
+
+        elif event_type == "mic_state":
+            prev_st = dict(acc.mic_state or {})
+            acc.mic_state = dict(payload or {})
+            # Sync live Windows microphone capturer with Adobe Connect publish state
+            if self.mic_publisher is not None:
+                is_pub = bool(acc.mic_state.get("mic_publishing", False))
+                is_muted = bool(acc.mic_state.get("mic_muted", False))
+                if is_pub:
+                    if not self.mic_publisher.is_capturing() or self.mic_publisher.active_account_id() != account_id:
+                        ok, err_msg = self.mic_publisher.start(account_id, muted=is_muted)
+                        if not ok and err_msg:
+                            self._append_log("error", f"{tag}{err_msg}")
+                            self.show_toast(err_msg, kind="warn", duration_ms=3400)
+                            if acc.worker is not None:
+                                acc.worker.disconnect_my_mic()
+                    else:
+                        self.mic_publisher.set_muted(is_muted)
+                elif self.mic_publisher.active_account_id() == account_id:
+                    self.mic_publisher.stop()
+            if payload.get("rights_just_granted"):
+                self.show_toast(f"{tag}میزبان دسترسی میکروفون را برای شما فعال کرد! آماده صحبت هستید", kind="success", duration_ms=3400)
+                if self.notify_chk.isChecked() and QSystemTrayIcon.isSystemTrayAvailable():
+                    self.tray.showMessage(f"{tag}دسترسی میکروفون فعال شد", "اکنون می‌توانید میکروفون خود را وصل کنید و صحبت کنید.", QSystemTrayIcon.MessageIcon.Information, 3500)
+            elif payload.get("rights_just_revoked"):
+                self.show_toast(f"{tag}دسترسی میکروفون شما توسط میزبان بسته شد", kind="info", duration_ms=2800)
+            elif prev_st.get("mic_connected") and not acc.mic_state.get("mic_connected"):
+                acc.my_mic_level = 0.0
             if is_active_view:
                 self._update_voice_ui()
 
@@ -7227,6 +8105,7 @@ class ChatWatcherWindow(QMainWindow):
             self.header_voice_menu_btn.setIcon(make_line_icon("chevron_down", t["text_sec"], 13))
         self.header_voice_btn.style().unpolish(self.header_voice_btn)
         self.header_voice_btn.style().polish(self.header_voice_btn)
+        self._update_my_mic_ui()
 
         if hasattr(self, "voice_speakers_bar"):
             show_bar = enabled and len(speakers) > 0
@@ -7266,6 +8145,164 @@ class ChatWatcherWindow(QMainWindow):
                     self._voice_chips_lay.addWidget(more)
                     more.show()
                 self._voice_chips_lay.addStretch(1)
+
+    def _on_mic_encoded_packet(self, account_id: str, flv_payload: bytes, rms: float) -> None:
+        acc = self._accounts.get(account_id)
+        if acc is None or acc.worker is None:
+            return
+        acc.worker.send_mic_audio_flv_payload(flv_payload, rms)
+
+    def _on_mic_level_changed(self, account_id: str, rms: float) -> None:
+        acc = self._accounts.get(account_id)
+        if acc is None:
+            return
+        acc.my_mic_level = float(rms)
+        if account_id == self.active_account_id:
+            self._update_my_mic_ui()
+
+    def _on_mic_capture_error(self, account_id: str, err_msg: str) -> None:
+        self._append_log("error", err_msg)
+        if account_id == self.active_account_id:
+            self.show_toast(err_msg, kind="warn", duration_ms=3400)
+
+    def _toggle_raise_hand(self) -> None:
+        acc = self._cur_acc
+        if not acc.is_connected or acc.worker is None:
+            self.show_toast("ابتدا به کلاس متصل شوید", kind="info")
+            return
+        cur = bool((acc.mic_state or {}).get("hand_raised", False))
+        ok = acc.worker.set_hand_raised(not cur)
+        if ok:
+            self.show_toast(
+                "دست شما برای اجازه صحبت بالا رفت ✋" if not cur else "دست شما پایین آورده شد",
+                kind="success" if not cur else "info",
+            )
+        else:
+            self.show_toast("ارسال درخواست اجازه صحبت ناموفق بود", kind="warn")
+
+    def _connect_my_mic(self) -> None:
+        acc = self._cur_acc
+        if not acc.is_connected or acc.worker is None:
+            self.show_toast("ابتدا به کلاس متصل شوید", kind="info")
+            return
+        # Disconnect mic on any other account first (1 physical mic at a time)
+        for other_id, other_acc in self._accounts.items():
+            if other_id != acc.account_id and (other_acc.mic_state or {}).get("mic_connected"):
+                if other_acc.worker is not None:
+                    other_acc.worker.disconnect_my_mic()
+        err = acc.worker.connect_my_mic()
+        if err:
+            self.show_toast(err, kind="warn", duration_ms=3200)
+        else:
+            self.show_toast("در حال اتصال میکروفون به کلاس...", kind="info")
+
+    def _toggle_my_mic_mute(self) -> None:
+        acc = self._cur_acc
+        if not acc.is_connected or acc.worker is None:
+            return
+        ms = acc.mic_state or {}
+        if not ms.get("mic_connected"):
+            self._connect_my_mic()
+            return
+        new_muted = not bool(ms.get("mic_muted", False))
+        acc.worker.set_my_mic_muted(new_muted)
+        if self.mic_publisher is not None and self.mic_publisher.active_account_id() == acc.account_id:
+            self.mic_publisher.set_muted(new_muted)
+        self.show_toast(
+            "میکروفون شما بی‌صدا شد 🔇" if new_muted else "میکروفون شما وصل شد 🎙",
+            kind="info" if new_muted else "success",
+        )
+
+    def _disconnect_my_mic(self) -> None:
+        acc = self._cur_acc
+        if acc.worker is not None:
+            acc.worker.disconnect_my_mic()
+        if self.mic_publisher is not None and self.mic_publisher.active_account_id() == acc.account_id:
+            self.mic_publisher.stop()
+        self.show_toast("اتصال میکروفون قطع شد", kind="info")
+
+    def _on_header_mic_clicked(self) -> None:
+        acc = self._cur_acc
+        ms = acc.mic_state or {}
+        if not acc.is_connected:
+            self.show_toast("ابتدا به کلاس متصل شوید", kind="info")
+            return
+        if ms.get("mic_connected"):
+            self._toggle_my_mic_mute()
+        elif ms.get("has_mic_rights"):
+            self._connect_my_mic()
+        else:
+            if not ms.get("hand_raised"):
+                self._toggle_raise_hand()
+                self.show_toast("دست شما بالا رفت؛ منتظر تایید میکروفون توسط میزبان بمانید", kind="info", duration_ms=3200)
+            else:
+                self.show_toast("دست شما بالاست؛ منتظر تایید دسترسی میکروفون توسط میزبان...", kind="info", duration_ms=2800)
+
+    def _update_my_mic_ui(self) -> None:
+        if not hasattr(self, "header_hand_btn") or not hasattr(self, "header_mic_btn"):
+            return
+        t = self._t()
+        acc = self._cur_acc
+        connected = bool(acc.is_connected)
+        ms = acc.mic_state or {}
+        hand = bool(ms.get("hand_raised", False))
+        has_rights = bool(ms.get("has_mic_rights", False))
+        mic_conn = bool(ms.get("mic_connected", False))
+        mic_connecting = bool(ms.get("mic_connecting", False))
+        mic_muted = bool(ms.get("mic_muted", False))
+
+        self.header_hand_btn.setVisible(True)
+        self.header_mic_btn.setVisible(True)
+        self.header_mic_disc_btn.setVisible(connected and (mic_conn or mic_connecting))
+        if not connected:
+            self.header_hand_btn.setText("✋ اجازه صحبت")
+            self.header_hand_btn.setStyleSheet("")
+            self.header_mic_btn.setText(" میکروفون")
+            self.header_mic_btn.setIcon(make_line_icon("mic", t["text_muted"], 14))
+            self.header_mic_btn.setStyleSheet("")
+            return
+
+        if hand:
+            self.header_hand_btn.setText("✋ دست بالا")
+            self.header_hand_btn.setStyleSheet(
+                f"QPushButton {{ background-color: {t['warn_bg']}; border: 1px solid {t['warn_border']}; "
+                f"border-radius: 9px; padding: 0 10px; font-size: 11px; font-weight: 700; color: {t['warn']}; }}"
+            )
+        else:
+            self.header_hand_btn.setText("✋ اجازه صحبت")
+            self.header_hand_btn.setStyleSheet("")
+
+        if mic_conn:
+            if mic_muted:
+                self.header_mic_btn.setText(" میکروفون بسته")
+                self.header_mic_btn.setIcon(make_line_icon("mic_off", t["danger_soft"], 14))
+                self.header_mic_btn.setStyleSheet(
+                    f"QPushButton {{ background-color: {t['danger_bg']}; border: 1px solid {t['danger_border']}; "
+                    f"border-radius: 9px; padding: 0 10px; font-size: 11px; font-weight: 700; color: {t['danger_soft']}; }}"
+                )
+            else:
+                speaking_dot = " ●" if acc.my_mic_level >= 0.04 else ""
+                self.header_mic_btn.setText(f" در حال صحبت{speaking_dot}")
+                self.header_mic_btn.setIcon(make_line_icon("mic", t["accent_soft"], 14))
+                self.header_mic_btn.setStyleSheet(
+                    f"QPushButton {{ background-color: {t['accent_bg']}; border: 1px solid {t['accent_border']}; "
+                    f"border-radius: 9px; padding: 0 10px; font-size: 11px; font-weight: 800; color: {t['accent_soft']}; }}"
+                )
+        elif mic_connecting:
+            self.header_mic_btn.setText(" اتصال میکروفون...")
+            self.header_mic_btn.setIcon(make_line_icon("mic", t["warn"], 14))
+            self.header_mic_btn.setStyleSheet("")
+        elif has_rights:
+            self.header_mic_btn.setText(" وصل میکروفون")
+            self.header_mic_btn.setIcon(make_line_icon("mic", t["accent_soft"], 14))
+            self.header_mic_btn.setStyleSheet(
+                f"QPushButton {{ background-color: {t['accent_bg']}; border: 1px solid {t['accent_border']}; "
+                f"border-radius: 9px; padding: 0 10px; font-size: 11px; font-weight: 700; color: {t['accent_soft']}; }}"
+            )
+        else:
+            self.header_mic_btn.setText(" بدون مجوز صدا")
+            self.header_mic_btn.setIcon(make_line_icon("mic_off", t["text_muted"], 14))
+            self.header_mic_btn.setStyleSheet("")
 
     def _show_voice_popover(self) -> None:
         t = self._t()
@@ -7325,6 +8362,62 @@ class ChatWatcherWindow(QMainWindow):
         chk_only.setToolTip("در حالت چنداکانتی همزمان، فقط صدای کلاسی که هم‌اکنون انتخاب کرده‌اید پخش می‌شود.")
         chk_only.toggled.connect(self._set_voice_active_account_only)
         bl.addWidget(chk_only)
+
+        # My Microphone & Raise Hand Controls inside Voice Popover
+        acc = self._cur_acc
+        ms = acc.mic_state or {}
+        sep_mic = QFrame()
+        sep_mic.setFrameShape(QFrame.Shape.HLine)
+        sep_mic.setStyleSheet(f"color: {t['btn_border']};")
+        bl.addWidget(sep_mic)
+
+        mic_hdr = QLabel("میکروفون و اجازه صحبت شما")
+        mic_hdr.setStyleSheet(f"font-weight: 700; font-size: 12px; color: {t['text']};")
+        bl.addWidget(mic_hdr)
+
+        if not acc.is_connected:
+            mic_note = QLabel("پس از اتصال به کلاس می‌توانید اجازه صحبت بگیرید و صحبت کنید.")
+            mic_note.setWordWrap(True)
+            mic_note.setStyleSheet(f"font-size: 11px; color: {t['text_muted']};")
+            bl.addWidget(mic_note)
+        else:
+            has_rights = bool(ms.get("has_mic_rights", False))
+            hand_up = bool(ms.get("hand_raised", False))
+            mic_conn = bool(ms.get("mic_connected", False))
+            mic_muted = bool(ms.get("mic_muted", False))
+
+            rights_lbl = QLabel(
+                "✓ دسترسی میکروفون برای شما فعال است"
+                if has_rights
+                else "⏳ منتظر اجازه میزبان برای دسترسی میکروفون"
+            )
+            rights_lbl.setStyleSheet(
+                f"font-size: 11px; font-weight: 600; color: {t['accent_soft'] if has_rights else t['warn']};"
+            )
+            bl.addWidget(rights_lbl)
+
+            btn_hand = QPushButton("✋ پایین آوردن دست" if hand_up else "✋ درخواست اجازه صحبت (دست بالا)")
+            btn_hand.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn_hand.clicked.connect(lambda: (menu.close(), self._toggle_raise_hand()))
+            bl.addWidget(btn_hand)
+
+            if mic_conn:
+                mic_row = QHBoxLayout()
+                mic_row.setSpacing(6)
+                btn_mute = QPushButton("🎙 وصل میکروفون" if mic_muted else "🔇 بی‌صدا (Mute)")
+                btn_mute.setCursor(Qt.CursorShape.PointingHandCursor)
+                btn_mute.clicked.connect(lambda: (menu.close(), self._toggle_my_mic_mute()))
+                btn_disc = QPushButton("قطع میکروفون")
+                btn_disc.setCursor(Qt.CursorShape.PointingHandCursor)
+                btn_disc.clicked.connect(lambda: (menu.close(), self._disconnect_my_mic()))
+                mic_row.addWidget(btn_mute, 1)
+                mic_row.addWidget(btn_disc)
+                bl.addLayout(mic_row)
+            elif has_rights:
+                btn_conn = QPushButton("🎤 اتصال میکروفون و شروع صحبت")
+                btn_conn.setCursor(Qt.CursorShape.PointingHandCursor)
+                btn_conn.clicked.connect(lambda: (menu.close(), self._connect_my_mic()))
+                bl.addWidget(btn_conn)
 
         # Active speakers list inside popover
         speakers = self._merged_active_speakers(self._cur_acc)
@@ -7487,6 +8580,8 @@ class ChatWatcherWindow(QMainWindow):
             self.gemini_tab.shutdown()
         if hasattr(self, "share_tab"):
             self.share_tab.shutdown()
+        if self.mic_publisher is not None:
+            self.mic_publisher.shutdown()
         if self.audio_mixer is not None:
             self.audio_mixer.shutdown()
         if hasattr(self, "quizzes_tab"):
@@ -7519,6 +8614,8 @@ class ChatWatcherWindow(QMainWindow):
             self.gemini_tab.shutdown()
         if hasattr(self, "share_tab"):
             self.share_tab.shutdown()
+        if self.mic_publisher is not None:
+            self.mic_publisher.shutdown()
         if self.audio_mixer is not None:
             self.audio_mixer.shutdown()
         if hasattr(self, "quizzes_tab"):
@@ -7597,6 +8694,7 @@ def main() -> None:
 
     win = ChatWatcherWindow()
     win.show()
+    QTimer.singleShot(140, win.maybe_show_first_launch_style_picker)
     sys.exit(app.exec())
 
 

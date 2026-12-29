@@ -180,8 +180,35 @@ void main() {
       expect(rendered.width, 320);
       expect(rendered.height, 240);
 
-      // Default auto-repeat must be OFF
-      expect(AccountConfig(id: 'x', label: 'test').autoRepeat, isFalse);
+      // Default auto-repeat must be ON (v0.1.3+)
+      expect(AccountConfig(id: 'x', label: 'test').autoRepeat, isTrue);
+      expect(AccountConfig.fromJson({'id': 'x', 'label': 'test'}).autoRepeat, isTrue);
+      expect(
+        AccountConfig.fromJson({'id': 'x', 'label': 'test', 'auto_repeat': false}).autoRepeat,
+        isFalse,
+      );
+    });
+
+    test('v0.1.3: ClassMicState defaults and copyWith transitions', () {
+      const s0 = ClassMicState();
+      expect(s0.handRaised, isFalse);
+      expect(s0.hasMicRights, isFalse);
+      expect(s0.micConnected, isFalse);
+      expect(s0.micMuted, isFalse);
+      expect(s0.micLevel, 0.0);
+
+      final s1 = s0.copyWith(
+        handRaised: true,
+        hasMicRights: true,
+        micConnected: true,
+        micMuted: false,
+        micLevel: 0.72,
+      );
+      expect(s1.handRaised, isTrue);
+      expect(s1.hasMicRights, isTrue);
+      expect(s1.micConnected, isTrue);
+      expect(s1.micMuted, isFalse);
+      expect(s1.micLevel, 0.72);
     });
 
     test('v0.1.2: RepeatDetector English case-insensitive & Persian normalization', () {
@@ -651,13 +678,13 @@ void main() {
         );
       }
 
-      // Tapping the button jumps straight to Automation -> ورود وادانا (sub-tab 2)
+      // Tapping the button jumps straight to Automation -> ورود وادانا (sub-tab 1)
       ctrl.selectTab(0);
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('vadana_top_login_button')));
       await tester.pumpAndSettle();
       expect(ctrl.currentTabIndex, 2);
-      expect(ctrl.automationSubTab, 2);
+      expect(ctrl.automationSubTab, 1);
       expect(find.byKey(const Key('vadana_top_login_button')), findsNothing);
 
       // Once any account has a Vadana login, the button hides across ALL screens
@@ -689,6 +716,163 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.byType(NavigationRail), findsOneWidget);
+      expect(tester.takeException(), isNull);
+
+      ctrl.dispose();
+    });
+
+    testWidgets('Android UX Redesign: Quick Bot Sheet, Settings Bot Category, Compact Classes & Gemini Shortcut',
+        (tester) async {
+      tester.view.physicalSize = const Size(360, 780);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+
+      final ctrl = AppController();
+      await tester.runAsync(() async {
+        await _loadRealFonts();
+        await ctrl.init(skipNetworkSync: true, startTicker: false);
+      });
+
+      await tester.pumpWidget(MaKeHazerimApp(controller: ctrl));
+      await tester.pumpAndSettle();
+
+      // 1. Live Chat 1-tap Quick Action Pills exist EVEN when disconnected (Bot, Hand, Mic, Slides)
+      expect(find.byKey(const Key('live_chat_quick_bot_pill')), findsOneWidget);
+      expect(find.byKey(const Key('live_chat_hand_pill')), findsOneWidget);
+      expect(find.byKey(const Key('live_chat_mic_pill')), findsOneWidget);
+      // Tapping Mic pill while disconnected opens the Voice & Mic Control Sheet with My Mic Card visible!
+      await tester.tap(find.byKey(const Key('live_chat_mic_pill')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('voice_sheet_my_mic_card')), findsOneWidget);
+      expect(find.text('درخواست اجازه صحبت از میزبان (دست بالا)'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await tester.tapAt(const Offset(10, 40));
+      await tester.pumpAndSettle();
+
+      // Account Switcher Sheet exposes explicit Delete button on every account row!
+      await tester.tap(find.byKey(const Key('live_chat_account_pill')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(Key('account_switcher_delete_${ctrl.activeRuntime.config.id}')), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await tester.tapAt(const Offset(10, 40));
+      await tester.pumpAndSettle();
+
+      // Removing a newly added account AND wiping/resetting the sole remaining account both succeed cleanly
+      final beforeAdd = ctrl.allRuntimes.length;
+      final second = await tester.runAsync(() => ctrl.addAccount('اکانت دوم'));
+      expect(ctrl.allRuntimes.length, beforeAdd + 1);
+      final removedSecond = await tester.runAsync(() => ctrl.removeAccount(second!.config.id));
+      expect(removedSecond, isTrue);
+      expect(ctrl.allRuntimes.length, beforeAdd);
+      // Remove any extra accounts until only 1 remains, then verify wiping the sole account resets it cleanly
+      while (ctrl.allRuntimes.length > 1) {
+        await tester.runAsync(() => ctrl.removeAccount(ctrl.allRuntimes.last.config.id));
+      }
+      ctrl.activeRuntime.config.studentName = 'کاربر تست';
+      final wipedSole = await tester.runAsync(() => ctrl.removeAccount(ctrl.activeRuntime.config.id));
+      expect(wipedSole, isTrue);
+      expect(ctrl.allRuntimes.length, 1);
+      expect(ctrl.activeRuntime.config.studentName, isEmpty);
+      expect(ctrl.activeRuntime.config.autoRepeat, isTrue);
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const Key('live_chat_quick_bot_pill')));
+      await tester.pumpAndSettle();
+      expect(find.text('تنظیمات سریع ربات چت'), findsOneWidget);
+      expect(find.text('حداقل تکرار'), findsOneWidget);
+      expect(find.text('بازه زمانی'), findsOneWidget);
+      expect(find.text('مکث ارسال'), findsOneWidget);
+      expect(find.text('پیام ورود یک‌بار'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+
+      // Dismiss bottom sheet
+      await tester.tapAt(const Offset(10, 40));
+      await tester.pumpAndSettle();
+
+      // 2. Settings has categorized pills and exposes Bot Controls directly inside Settings
+      ctrl.selectTab(6);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('settings_cat_bot')), findsOneWidget);
+      expect(find.byKey(const Key('settings_cat_general')), findsOneWidget);
+      expect(find.byKey(const Key('settings_cat_network')), findsOneWidget);
+      expect(find.text('ربات تکرار خودکار'), findsOneWidget);
+      expect(find.text('پیام ورود یک‌بار'), findsOneWidget);
+
+      for (final cat in const ['general', 'network', 'media', 'gemini', 'all', 'bot']) {
+        ctrl.setSettingsCategory(cat);
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull, reason: 'Overflow in Settings category $cat');
+      }
+
+      // 3. Gemini header direct «کلید و مدل» button jumps straight to Settings -> gemini
+      ctrl.selectTab(4);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('gemini_key_model_btn')), findsOneWidget);
+      await tester.tap(find.byKey(const Key('gemini_key_model_btn')));
+      await tester.pumpAndSettle();
+      expect(ctrl.currentTabIndex, 6);
+      expect(ctrl.settingsCategory, 'gemini');
+      expect(tester.takeException(), isNull);
+
+      // 4. Streamlined Classes screen opens Timing and VPN Bypass sheets cleanly
+      ctrl.selectTab(2);
+      ctrl.setAutomationSubTab(0);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('automation_compact_card')), findsOneWidget);
+      await tester.tap(find.byKey(const Key('automation_timing_btn')));
+      await tester.pumpAndSettle();
+      expect(find.text('۲ دق قبل (پیشنهادی)'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await tester.tapAt(const Offset(10, 40));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const Key('automation_vpn_chip')));
+      await tester.pumpAndSettle();
+      expect(find.text('عبور مستقیم کلاس از VPN'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await tester.tapAt(const Offset(10, 40));
+      await tester.pumpAndSettle();
+
+      // 5. v0.1.3 Raise Hand & Class Mic controls in Live Chat & Voice Sheet
+      final rt = ctrl.activeRuntime;
+      rt.connState = 'connected';
+      rt.connStatusText = 'متصل';
+      rt.roomTitle = 'کلاس تست میکروفون';
+      rt.micState = const ClassMicState(
+        handRaised: false,
+        hasMicRights: true,
+        micConnected: false,
+        micMuted: false,
+      );
+      ctrl.selectTab(0);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('live_chat_hand_pill')), findsOneWidget);
+      expect(find.byKey(const Key('live_chat_mic_pill')), findsOneWidget);
+      expect(find.text('اجازه صحبت'), findsOneWidget);
+      expect(find.text('شروع صحبت'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+
+      // Connected + speaking state + Voice Control Bottom Sheet shows My Mic Card
+      rt.micState = const ClassMicState(
+        handRaised: true,
+        hasMicRights: true,
+        micConnected: true,
+        micMuted: false,
+        micLevel: 0.55,
+      );
+      ctrl.setChatFilter('public');
+      ctrl.setChatFilter('all');
+      await tester.pumpAndSettle();
+      expect(find.text('دست بالا'), findsOneWidget);
+      expect(find.text('در حال صحبت'), findsOneWidget);
+
+      // Long-pressing the mic pill (or tapping Class Voice) opens the Voice & Mic Control Bottom Sheet
+      await tester.longPress(find.byKey(const Key('live_chat_mic_pill')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('voice_sheet_my_mic_card')), findsOneWidget);
+      expect(find.text('میکروفون وصل و صدای شما در حال ارسال است'), findsOneWidget);
+      expect(find.text('پایین آوردن دست (لغو درخواست)'), findsOneWidget);
+      expect(find.text('قطع میکروفون'), findsOneWidget);
       expect(tester.takeException(), isNull);
 
       ctrl.dispose();

@@ -10,9 +10,11 @@ class AndroidPlatformService {
 
   static const MethodChannel _method = MethodChannel('ir.makehazerim.app/platform');
   static const EventChannel _micChannel = EventChannel('ir.makehazerim.app/mic_stream');
+  static const EventChannel _classMicChannel = EventChannel('ir.makehazerim.app/class_mic_stream');
   static const EventChannel _nativeEventsChannel = EventChannel('ir.makehazerim.app/native_events');
 
   Stream<Uint8List>? _micStream;
+  Stream<({String accountId, Uint8List flvPayload, double rms})>? _classMicStream;
   Stream<Map<String, dynamic>>? _nativeEvents;
   final Map<String, String> _memorySecureFallback = <String, String>{};
 
@@ -25,6 +27,19 @@ class AndroidPlatformService {
         .where((e) => e is Uint8List)
         .cast<Uint8List>();
     return _micStream!;
+  }
+
+  Stream<({String accountId, Uint8List flvPayload, double rms})> get classMicEncodedStream {
+    if (!isAndroid) return const Stream.empty();
+    _classMicStream ??= _classMicChannel.receiveBroadcastStream().where((e) => e is Map).map((e) {
+      final m = Map<dynamic, dynamic>.from(e as Map);
+      return (
+        accountId: (m['accountId'] ?? '').toString(),
+        flvPayload: m['flvPayload'] is Uint8List ? (m['flvPayload'] as Uint8List) : Uint8List(0),
+        rms: (m['rms'] as num?)?.toDouble() ?? 0.0,
+      );
+    });
+    return _classMicStream!;
   }
 
   Stream<Map<String, dynamic>> get nativeEvents {
@@ -553,6 +568,39 @@ class AndroidPlatformService {
       await _method.invokeMethod<bool>('clearClassVoiceAccount', {
         'accountId': accountId,
       });
+    } catch (_) {}
+  }
+
+  Future<({bool ok, String error})> startClassMicPublish({
+    required String accountId,
+    bool muted = false,
+  }) async {
+    if (!isAndroid) return (ok: true, error: '');
+    try {
+      final res = await _method.invokeMethod<Map<dynamic, dynamic>>('startClassMicPublish', {
+        'accountId': accountId,
+        'muted': muted,
+      });
+      if (res != null && res['ok'] == true) {
+        return (ok: true, error: '');
+      }
+      return (ok: false, error: (res?['error'] ?? 'خطا در شروع میکروفون').toString());
+    } catch (e) {
+      return (ok: false, error: '$e');
+    }
+  }
+
+  Future<void> setClassMicMuted(bool muted) async {
+    if (!isAndroid) return;
+    try {
+      await _method.invokeMethod<bool>('setClassMicMuted', {'muted': muted});
+    } catch (_) {}
+  }
+
+  Future<void> stopClassMicPublish() async {
+    if (!isAndroid) return;
+    try {
+      await _method.invokeMethod<bool>('stopClassMicPublish');
     } catch (_) {}
   }
 

@@ -353,7 +353,7 @@ class AdobeConnectWatcher {
     required this.onEvent,
     this.historyCount = 200,
     this.autoReconnect = true,
-    bool autoRepeat = false,
+    bool autoRepeat = true,
     int repeatCount = 3,
     double repeatWindow = 60.0,
     double repeatCooldown = 120.0,
@@ -401,7 +401,25 @@ class AdobeConnectWatcher {
   String _baseUrl;
 
   String? myUserId;
+  String myRoomUserId = '';
   String myUserName = '';
+  String myRole = 'viewer';
+  Map<String, dynamic> myEnhancedRights = <String, dynamic>{};
+  int myUserStatus = 0;
+  bool handRaised = false;
+  bool voipEnabledForParticipants = false;
+  bool hasMicRights = false;
+  bool myMicConnecting = false;
+  bool myMicConnected = false;
+  bool myMicPublishing = false;
+  bool myMicMuted = false;
+  String _myVoipStreamId = '';
+  Map<String, dynamic> _myVoipUserObj = <String, dynamic>{};
+  String _myPubNsId = '';
+  String _myPubStreamName = '';
+  bool _myPubReady = false;
+  DateTime? _lastVadEmitAt;
+  bool _lastVadSpeaking = false;
   String roomTitle = '';
   final Set<String> _seenKeys = <String>{};
   final Map<String, String> chatPods = <String, String>{};
@@ -641,6 +659,298 @@ class AdobeConnectWatcher {
     } catch (_) {}
   }
 
+  dynamic _roomUidArg() {
+    final u = normalizeAcId(myRoomUserId);
+    final parsed = int.tryParse(u);
+    return parsed ?? u;
+  }
+
+  bool _isSelfUid(String uid) {
+    final u = normalizeAcId(uid);
+    if (u.isEmpty) return false;
+    if (myRoomUserId.isNotEmpty && u == normalizeAcId(myRoomUserId)) return true;
+    if (myUserId != null && myUserId!.isNotEmpty && u == normalizeAcId(myUserId)) return true;
+    return false;
+  }
+
+  ClassMicState getMicState() => ClassMicState(
+        roomUserId: myRoomUserId,
+        role: myRole,
+        handRaised: handRaised,
+        voipForParticipants: voipEnabledForParticipants,
+        hasMicRights: hasMicRights,
+        micConnecting: myMicConnecting,
+        micConnected: myMicConnected,
+        micPublishing: myMicPublishing,
+        micMuted: myMicMuted,
+      );
+
+  void _emitMicState({bool rightsJustGranted = false, bool rightsJustRevoked = false}) {
+    _emit('mic_state', {
+      'mic_state': getMicState(),
+      'rights_just_granted': rightsJustGranted,
+      'rights_just_revoked': rightsJustRevoked,
+    });
+  }
+
+  void _recomputeMicRights(WebSocket? ws, {bool announce = true}) {
+    final prev = hasMicRights;
+    final roleOk = myRole == 'owner' || myRole == 'presenter';
+    final enhancedOk = myEnhancedRights['FtVoice'] == true;
+    hasMicRights = roleOk || voipEnabledForParticipants || enhancedOk;
+    if (hasMicRights != prev) {
+      if (hasMicRights && announce) {
+        _emit('log', {'level': 'info', 'text': '🎙 میزبان دسترسی میکروفون را برای شما فعال کرد!'});
+        _emitMicState(rightsJustGranted: true);
+      } else if (!hasMicRights) {
+        if (myMicConnected || myMicConnecting) {
+          _stopMyPublishStream(ws);
+          myMicConnecting = false;
+          myMicConnected = false;
+          myMicPublishing = false;
+        }
+        if (announce) {
+          _emit('log', {'level': 'warn', 'text': '🔇 دسترسی میکروفون شما توسط میزبان بسته شد.'});
+        }
+        _emitMicState(rightsJustRevoked: true);
+      }
+    } else {
+      _emitMicState();
+    }
+  }
+
+  bool setHandRaised(bool raised) {
+    final ws = _activeWs;
+    if (ws == null || ws.readyState != WebSocket.open || !_loggedIn || myRoomUserId.isEmpty) {
+      return false;
+    }
+    final uidArg = _roomUidArg();
+    final fullName = myUserName.isNotEmpty
+        ? myUserName
+        : (_userNames[myRoomUserId] ?? 'دانشجو');
+    final newStatus =
+        raised ? ((myUserStatus ~/ 10) * 10 + 1) : ((myUserStatus ~/ 10) * 10);
+    if (myRole == 'viewer') {
+      _wsSend(ws, {
+        'type': 'NCFunc',
+        'method': 'call',
+        'method-name': 'userMgrCall',
+        'params': [
+          'raiseHandQueueRequest',
+          [uidArg, raised, fullName],
+        ],
+      });
+    }
+    _wsSend(ws, {
+      'type': 'NCFunc',
+      'method': 'call',
+      'method-name': 'userMgrCall',
+      'params': [
+        'createRaiseHandToast',
+        [uidArg, myRole, raised],
+      ],
+    });
+    _wsSend(ws, {
+      'type': 'NCFunc',
+      'method': 'call',
+      'method-name': 'userMgrCall',
+      'params': [
+        'setUserStatusAt',
+        [uidArg, newStatus],
+      ],
+    });
+    myUserStatus = newStatus;
+    handRaised = raised;
+    _emit('log', {
+      'level': 'info',
+      'text': raised ? '✋ درخواست اجازه صحبت (دست بالا) برای میزبان ارسال شد.' : 'دست شما پایین آورده شد.',
+    });
+    _emitMicState();
+    return true;
+  }
+
+  String? connectMyMic() {
+    final ws = _activeWs;
+    if (ws == null || ws.readyState != WebSocket.open || !_loggedIn || myRoomUserId.isEmpty) {
+      return 'ابتدا باید به کلاس متصل باشید.';
+    }
+    if (!hasMicRights) {
+      return 'هنوز دسترسی میکروفون ندارید. ابتدا روی «اجازه صحبت» بزنید تا میزبان مجوز دهد.';
+    }
+    if (myMicConnected || myMicConnecting) return null;
+    final uidArg = _roomUidArg();
+    final fullName = myUserName.isNotEmpty
+        ? myUserName
+        : (_userNames[myRoomUserId] ?? 'دانشجو');
+    myMicConnecting = true;
+    myMicMuted = false;
+    _wsSend(ws, {
+      'type': 'NCFunc',
+      'method': 'call',
+      'method-name': 'voipCall',
+      'params': [
+        'addVoipUser',
+        [
+          uidArg,
+          {
+            'userName': fullName,
+            'isMuted': false,
+            'isSpeaking': false,
+            'activityLevel': 0,
+          },
+          true,
+        ],
+      ],
+    });
+    _emit('log', {'level': 'info', 'text': '🎤 در حال اتصال میکروفون به اتاق کلاس...'});
+    _emitMicState();
+    return null;
+  }
+
+  bool setMyMicMuted(bool muted) {
+    final ws = _activeWs;
+    if (ws == null || ws.readyState != WebSocket.open || !_loggedIn || myRoomUserId.isEmpty) {
+      return false;
+    }
+    if (!myMicConnected && !myMicConnecting) return false;
+    myMicMuted = muted;
+    final obj = Map<String, dynamic>.from(_myVoipUserObj);
+    obj.putIfAbsent('userName', () => myUserName.isNotEmpty ? myUserName : 'دانشجو');
+    obj['isMuted'] = muted;
+    if (muted) {
+      obj['isSpeaking'] = false;
+      obj['activityLevel'] = 0;
+    }
+    _myVoipUserObj = obj;
+    _wsSend(ws, {
+      'type': 'NCFunc',
+      'method': 'call',
+      'method-name': 'voipCall',
+      'params': [
+        'updateVoipUser',
+        [_roomUidArg(), obj],
+      ],
+    });
+    _emit('log', {
+      'level': 'info',
+      'text': muted ? '🔇 میکروفون شما بی‌صدا شد.' : '🎙 میکروفون شما وصل شد (در حال صحبت).',
+    });
+    _emitMicState();
+    return true;
+  }
+
+  bool disconnectMyMic() {
+    final ws = _activeWs;
+    _stopMyPublishStream(ws);
+    final wasActive = myMicConnected || myMicConnecting;
+    myMicConnecting = false;
+    myMicConnected = false;
+    myMicPublishing = false;
+    myMicMuted = false;
+    _myVoipStreamId = '';
+    _myVoipUserObj = <String, dynamic>{};
+    if (ws != null && ws.readyState == WebSocket.open && _loggedIn && myRoomUserId.isNotEmpty && wasActive) {
+      _wsSend(ws, {
+        'type': 'NCFunc',
+        'method': 'call',
+        'method-name': 'voipCall',
+        'params': [
+          'removeVoipUser',
+          [_roomUidArg()],
+        ],
+      });
+    }
+    if (wasActive) {
+      _emit('log', {'level': 'info', 'text': '🎤 اتصال میکروفون قطع شد.'});
+    }
+    _emitMicState();
+    return true;
+  }
+
+  void _stopMyPublishStream(WebSocket? ws) {
+    final nsId = _myPubNsId;
+    _myPubNsId = '';
+    _myPubStreamName = '';
+    _myPubReady = false;
+    myMicPublishing = false;
+    if (nsId.isNotEmpty && ws != null && ws.readyState == WebSocket.open) {
+      _wsSend(ws, {'type': 'NSFunc', 'method': 'stop', 'nsId': nsId});
+      _wsSend(ws, {'type': 'NCFunc', 'method': 'destroyNetStream', 'nsId': nsId});
+    }
+  }
+
+  void _maybeStartMyPublishStream(WebSocket ws) {
+    final sid = normalizeAcId(_myVoipStreamId);
+    if (sid.isEmpty) return;
+    final sdesc = streamList[sid];
+    if (sdesc == null) return;
+    final streamName = (sdesc['streamName'] ?? '').toString().trim();
+    if (streamName.isEmpty) return;
+    if (_myPubNsId.isNotEmpty && _myPubStreamName == streamName) return;
+    _stopMyPublishStream(ws);
+    final nsId = 'nsID_${_nextNsNum++}';
+    _myPubNsId = nsId;
+    _myPubStreamName = streamName;
+    _myPubReady = false;
+    _wsSend(ws, {
+      'type': 'NCFunc',
+      'method': 'createNetStream',
+      'nsId': nsId,
+      'mediaAvailable': true,
+      'streamName': streamName,
+    });
+  }
+
+  bool sendMicAudioFlvPayload(Uint8List flvPayload, {double rms = 0.0}) {
+    final ws = _activeWs;
+    final nsId = _myPubNsId;
+    if (ws == null ||
+        ws.readyState != WebSocket.open ||
+        !_myPubReady ||
+        nsId.isEmpty ||
+        myMicMuted ||
+        flvPayload.isEmpty) {
+      return false;
+    }
+    final nsBytes = utf8.encode(nsId);
+    final pkt = Uint8List(9 + nsBytes.length + flvPayload.length);
+    final bd = ByteData.sublistView(pkt);
+    pkt[0] = nsPktAudio;
+    bd.setUint32(1, DateTime.now().millisecondsSinceEpoch & 0xFFFFFFFF, Endian.big);
+    bd.setUint32(5, nsBytes.length, Endian.big);
+    pkt.setRange(9, 9 + nsBytes.length, nsBytes);
+    pkt.setRange(9 + nsBytes.length, pkt.length, flvPayload);
+    try {
+      ws.add(pkt);
+    } catch (_) {
+      return false;
+    }
+
+    final now = DateTime.now();
+    final speaking = rms >= 0.04;
+    final elapsedMs = _lastVadEmitAt == null ? 9999 : now.difference(_lastVadEmitAt!).inMilliseconds;
+    if ((speaking != _lastVadSpeaking && elapsedMs >= 350) || (speaking && elapsedMs >= 1200)) {
+      _lastVadEmitAt = now;
+      _lastVadSpeaking = speaking;
+      final obj = Map<String, dynamic>.from(_myVoipUserObj);
+      obj.putIfAbsent('userName', () => myUserName.isNotEmpty ? myUserName : 'دانشجو');
+      obj['isMuted'] = false;
+      obj['isSpeaking'] = speaking;
+      obj['activityLevel'] = (rms * 100).round().clamp(0, 100);
+      _myVoipUserObj = obj;
+      _wsSend(ws, {
+        'type': 'NCFunc',
+        'method': 'call',
+        'method-name': 'voipCall',
+        'params': [
+          'updateVoipUser',
+          [_roomUidArg(), obj],
+        ],
+      });
+    }
+    return true;
+  }
+
   // ---------------------------------------------------------------------------
   // Live VoIP Audio Stream Management
   // ---------------------------------------------------------------------------
@@ -651,7 +961,7 @@ class AdobeConnectWatcher {
     for (final entry in voipUsers.entries) {
       final uid = entry.key;
       final info = entry.value;
-      if (myUserId != null && myUserId!.isNotEmpty && uid == normalizeAcId(myUserId)) continue;
+      if (_isSelfUid(uid)) continue;
       final sid = normalizeAcId(info['streamId']);
       final name = (info['userName'] ?? _userNames[uid] ?? 'سخنران $uid').toString().trim();
       final key = 'uid_$uid';
@@ -723,7 +1033,7 @@ class AdobeConnectWatcher {
     final pubUid = normalizeAcId(uid).isNotEmpty
         ? normalizeAcId(uid)
         : normalizeAcId(sdesc['streamPublisherID']);
-    if (myUserId != null && myUserId!.isNotEmpty && pubUid == normalizeAcId(myUserId)) {
+    if (pubUid.isNotEmpty && _isSelfUid(pubUid)) {
       return;
     }
     if (streamName.toLowerCase().contains('screenshare') ||
@@ -942,6 +1252,23 @@ class AdobeConnectWatcher {
     final nsId = (obj['nsId'] ?? '').toString();
     final stMap = obj['status'] is Map ? Map<String, dynamic>.from(obj['status']) : const {};
     if (stMap['code'] != 'Success' || stMap['description'] != 'StreamCreated') return;
+
+    // 0. Outbound VoIP Microphone Publish Stream
+    if (_myPubNsId.isNotEmpty && nsId == _myPubNsId && !_myPubReady) {
+      _myPubReady = true;
+      myMicConnecting = false;
+      myMicConnected = true;
+      myMicPublishing = true;
+      _wsSend(ws, {
+        'type': 'NSFunc',
+        'method': 'publish',
+        'nsId': nsId,
+        'streamName': _myPubStreamName,
+      });
+      _emit('log', {'level': 'info', 'text': '🎙 میکروفون متصل شد — آماده صحبت هستید!'});
+      _emitMicState();
+      return;
+    }
 
     // 1. Live Screen Share NetStream (video-only)
     final sst = _activeScreenStreams[nsId];
@@ -1740,6 +2067,20 @@ class AdobeConnectWatcher {
     _streamAudioNs.clear();
     _uidAudioNs.clear();
     voipUsers.clear();
+    _stopMyPublishStream(null);
+    myRoomUserId = '';
+    myRole = 'viewer';
+    myEnhancedRights = <String, dynamic>{};
+    myUserStatus = 0;
+    handRaised = false;
+    voipEnabledForParticipants = false;
+    hasMicRights = false;
+    myMicConnecting = false;
+    myMicConnected = false;
+    myMicPublishing = false;
+    myMicMuted = false;
+    _myVoipStreamId = '';
+    _myVoipUserObj = <String, dynamic>{};
     sharePods.clear();
     fileSharePods.clear();
     contentDb.clear();
@@ -2170,6 +2511,8 @@ class AdobeConnectWatcher {
                 if (arg0['command'] == 'accepted') {
                   loggedIn = true;
                   _loggedIn = true;
+                  final rUid = normalizeAcId(arg0['userID']);
+                  if (rUid.isNotEmpty) myRoomUserId = rUid;
                   _emit('status', {'state': 'connected', 'text': 'متصل — چت، تصاویر و صدای زنده'});
                   _emit('log', {'level': 'info', 'text': 'لاگین تأیید شد. در حال شناسایی پادهای چت و اشتراک‌گذاری...'});
                   _wsSend(ws, {
@@ -2184,6 +2527,18 @@ class AdobeConnectWatcher {
                     'soName': 'presenters/all/gShell_users',
                     'persistence': false,
                   });
+                  _wsSend(ws, {
+                    'type': 'NCFunc',
+                    'method': 'createAndConnectSharedObject',
+                    'soName': 'presenters/all/gShell_advancedUserDescs',
+                    'persistence': false,
+                  });
+                  _wsSend(ws, {
+                    'type': 'NCFunc',
+                    'method': 'createAndConnectSharedObject',
+                    'soName': 'public/all/voipParams',
+                    'persistence': false,
+                  });
                   if (receiveSharedMedia) {
                     _wsSend(ws, {
                       'type': 'NCFunc',
@@ -2192,21 +2547,19 @@ class AdobeConnectWatcher {
                       'persistence': true,
                     });
                   }
-                  if (receiveSharedMedia || receiveVoice) {
-                    _wsSend(ws, {
-                      'type': 'NCFunc',
-                      'method': 'createAndConnectSharedObject',
-                      'soName': 'public/all/streamList',
-                      'persistence': false,
-                    });
-                  }
+                  _wsSend(ws, {
+                    'type': 'NCFunc',
+                    'method': 'createAndConnectSharedObject',
+                    'soName': 'public/all/streamList',
+                    'persistence': false,
+                  });
+                  _wsSend(ws, {
+                    'type': 'NCFunc',
+                    'method': 'createAndConnectSharedObject',
+                    'soName': 'public/all/voipUsers',
+                    'persistence': false,
+                  });
                   if (receiveVoice) {
-                    _wsSend(ws, {
-                      'type': 'NCFunc',
-                      'method': 'createAndConnectSharedObject',
-                      'soName': 'public/all/voipUsers',
-                      'persistence': false,
-                    });
                     _wsSend(ws, {
                       'type': 'NCFunc',
                       'method': 'createAndConnectSharedObject',
@@ -2302,6 +2655,7 @@ class AdobeConnectWatcher {
               }
             } else if (soName == 'presenters/all/gShell_users' && soMethod == 'onSync') {
               var changed = false;
+              var myRightsTouched = false;
               for (final rawItem in changeList) {
                 if (rawItem is! Map) continue;
                 final parsed = extractSoItemValue(Map<String, dynamic>.from(rawItem));
@@ -2318,13 +2672,58 @@ class AdobeConnectWatcher {
                     (parsed.code == 'change' || parsed.code == 'success' || parsed.code == 'add')) {
                   _onlineUsers.add(uid);
                   if (parsed.value is Map) {
-                    final uname = (parsed.value['fullName'] ?? parsed.value['name'] ?? '').toString().trim();
+                    final v = Map<String, dynamic>.from(parsed.value as Map);
+                    final uname = (v['fullName'] ?? v['name'] ?? '').toString().trim();
                     if (uname.isNotEmpty) _userNames[uid] = uname;
+                    if (myRoomUserId.isNotEmpty && uid == normalizeAcId(myRoomUserId)) {
+                      if (uname.isNotEmpty && myUserName.isEmpty) myUserName = uname;
+                      final role = (v['role'] ?? myRole).toString().trim().toLowerCase();
+                      if (role.isNotEmpty) myRole = role;
+                      final er = v['enhancedRights'];
+                      myEnhancedRights = er is Map ? Map<String, dynamic>.from(er) : <String, dynamic>{};
+                      myRightsTouched = true;
+                    }
                   }
                   changed = true;
                 }
               }
               if (changed) _emit('user_count', {'count': _onlineUsers.length});
+              if (myRightsTouched) _recomputeMicRights(ws, announce: true);
+            } else if (soName == 'presenters/all/gShell_advancedUserDescs' && soMethod == 'onSync') {
+              for (final rawItem in changeList) {
+                if (rawItem is! Map) continue;
+                final parsed = extractSoItemValue(Map<String, dynamic>.from(rawItem));
+                final uid = normalizeAcId(parsed.slot);
+                if (myRoomUserId.isNotEmpty &&
+                    uid == normalizeAcId(myRoomUserId) &&
+                    parsed.value is Map) {
+                  final v = Map<String, dynamic>.from(parsed.value as Map);
+                  final rawSt = v['status'];
+                  final stInt = rawSt is num
+                      ? rawSt.toInt()
+                      : (double.tryParse(rawSt?.toString() ?? '0')?.toInt() ?? 0);
+                  myUserStatus = stInt;
+                  final newHand = (stInt % 10) == 1;
+                  if (newHand != handRaised) {
+                    handRaised = newHand;
+                    _emitMicState();
+                  }
+                }
+              }
+            } else if (soName == 'public/all/voipParams' && soMethod == 'onSync') {
+              var touched = false;
+              for (final rawItem in changeList) {
+                if (rawItem is! Map) continue;
+                final parsed = extractSoItemValue(Map<String, dynamic>.from(rawItem));
+                if (parsed.slot == 'isVoipEnabledForParticipants') {
+                  voipEnabledForParticipants =
+                      (parsed.code == 'delete' || parsed.code == 'clear')
+                          ? false
+                          : (parsed.value == true);
+                  touched = true;
+                }
+              }
+              if (touched) _recomputeMicRights(ws, announce: true);
             } else if (soName == 'presenters/all/ContentDb_so' && soMethod == 'onSync') {
               final updatedCtIds = <String>{};
               for (final rawItem in changeList) {
@@ -2391,6 +2790,9 @@ class AdobeConnectWatcher {
                 if (receiveVoice) {
                   _syncAllVoiceStreams(ws);
                 }
+                if (_myVoipStreamId.isNotEmpty && updatedStreams.contains(_myVoipStreamId)) {
+                  _maybeStartMyPublishStream(ws);
+                }
               }
             } else if (soName == 'public/all/voipUsers' && soMethod == 'onSync') {
               for (final rawItem in changeList) {
@@ -2402,16 +2804,53 @@ class AdobeConnectWatcher {
                   for (final sid in _streamAudioNs.keys.toList()) {
                     _stopAudioStream(ws, sid);
                   }
+                  if (myMicConnected || myMicConnecting) {
+                    _stopMyPublishStream(ws);
+                    myMicConnecting = false;
+                    myMicConnected = false;
+                    _myVoipStreamId = '';
+                    _emitMicState();
+                  }
                 } else if (slotNorm.isNotEmpty && parsed.code == 'delete') {
                   voipUsers.remove(slotNorm);
-                  _stopAudioStreamForUid(ws, slotNorm);
+                  if (_isSelfUid(slotNorm)) {
+                    _stopMyPublishStream(ws);
+                    myMicConnecting = false;
+                    myMicConnected = false;
+                    myMicMuted = false;
+                    _myVoipStreamId = '';
+                    _myVoipUserObj = <String, dynamic>{};
+                    _emitMicState();
+                  } else {
+                    _stopAudioStreamForUid(ws, slotNorm);
+                  }
                 } else if (slotNorm.isNotEmpty && parsed.value is Map) {
                   final v = Map<String, dynamic>.from(parsed.value as Map);
                   voipUsers[slotNorm] = v;
                   final sid = normalizeAcId(v['streamId']);
-                  final uname = (v['userName'] ?? _userNames[slotNorm] ?? '').toString().trim();
-                  if (sid.isNotEmpty && receiveVoice) {
-                    _ensureAudioStream(ws, sid, uid: slotNorm, userName: uname);
+                  if (_isSelfUid(slotNorm)) {
+                    final prevMuted = myMicMuted;
+                    _myVoipUserObj = v;
+                    _myVoipStreamId = sid;
+                    myMicConnected = true;
+                    myMicConnecting = false;
+                    final remoteMuted = v['isMuted'] == true;
+                    if (remoteMuted != prevMuted) {
+                      myMicMuted = remoteMuted;
+                      _emit('log', {
+                        'level': remoteMuted ? 'warn' : 'info',
+                        'text': remoteMuted
+                            ? '🔇 میکروفون شما توسط میزبان بی‌صدا شد.'
+                            : '🎙 میکروفون شما فعال شد.',
+                      });
+                    }
+                    if (sid.isNotEmpty) _maybeStartMyPublishStream(ws);
+                    _emitMicState();
+                  } else {
+                    final uname = (v['userName'] ?? _userNames[slotNorm] ?? '').toString().trim();
+                    if (sid.isNotEmpty && receiveVoice) {
+                      _ensureAudioStream(ws, sid, uid: slotNorm, userName: uname);
+                    }
                   }
                 }
               }

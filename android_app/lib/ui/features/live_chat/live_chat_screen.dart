@@ -5,6 +5,7 @@ import '../../../core/utils/persian_utils.dart';
 import '../../../domain/models/app_models.dart';
 import '../../core/app_controller.dart';
 import '../../core/theme/app_theme.dart';
+import '../../core/widgets/bot_controls_section.dart';
 import '../../core/widgets/glass_widgets.dart';
 import '../class_media/class_media_screen.dart';
 
@@ -109,7 +110,7 @@ class _LiveChatScreenState extends State<LiveChatScreen> {
       });
     } else {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('ابتدا از آیکون تنظیمات اتصال به کلاس متصل شوید.')),
+        const SnackBar(content: Text('ابتدا از دکمه «اتصال و تایمر» به کلاس متصل شوید.')),
       );
     }
   }
@@ -257,12 +258,17 @@ class _LiveChatScreenState extends State<LiveChatScreen> {
         .fold<int>(0, (sum, r) => sum + r.unreadCount);
 
     final statusSummary = rt.isConnected
-        ? 'متصل • ${toPersianDigits(rt.onlineUsers)} کاربر • ${rt.config.label}'
-        : '${rt.connStatusText} • ${rt.config.label}';
+        ? 'متصل • \u200F${toPersianDigits(rt.onlineUsers)} کاربر'
+        : rt.connStatusText;
+    final botActive = rt.config.autoRepeat ||
+        (rt.config.greetingEnabled && rt.config.greetingText.trim().isNotEmpty);
+    final voiceLive = c.settings.voiceEnabled && rt.isConnected;
+    final speakingNow = rt.speakingNow.isNotEmpty;
+    final ms = rt.micState;
 
     return Column(
       children: [
-        // 1. Borderless Minimalist Top Bar
+        // 1. Clean Minimalist Top Bar (Title + Live Status | Account Pill + Search + Login)
         Padding(
           padding: const EdgeInsets.fromLTRB(16, 10, 16, 8),
           child: Row(
@@ -270,100 +276,120 @@ class _LiveChatScreenState extends State<LiveChatScreen> {
               BrandLogoBadge(palette: p, size: 32),
               const SizedBox(width: 10),
               Expanded(
-                child: GestureDetector(
-                  behavior: HitTestBehavior.opaque,
-                  onTap: () => showAccountSwitcherSheet(context, controller: c, palette: p),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      rt.roomTitle.isNotEmpty ? rt.roomTitle : appNameFa,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: p.textPrimary,
+                        fontSize: 16,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Row(
+                      children: [
+                        Container(
+                          width: 7,
+                          height: 7,
+                          decoration: BoxDecoration(
+                            color: rt.isConnected
+                                ? p.success
+                                : (rt.isBusyConnecting ? p.warn : p.textMuted),
+                            shape: BoxShape.circle,
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        Flexible(
+                          child: Text(
+                            statusSummary,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: p.textSecondary,
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 6),
+              // Explicit Account Switcher Pill
+              GestureDetector(
+                key: const Key('live_chat_account_pill'),
+                onTap: () => showAccountSwitcherSheet(context, controller: c, palette: p),
+                child: Container(
+                  height: 34,
+                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                  decoration: BoxDecoration(
+                    color: p.cardBg,
+                    borderRadius: BorderRadius.circular(999),
+                    border: Border.all(color: p.cardBorder),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
                     children: [
-                      Text(
-                        rt.roomTitle.isNotEmpty ? rt.roomTitle : appNameFa,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          color: p.textPrimary,
-                          fontSize: 16.5,
-                          fontWeight: FontWeight.w800,
+                      ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 78),
+                        child: Text(
+                          rt.config.label,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: p.textPrimary,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                          ),
                         ),
                       ),
-                      const SizedBox(height: 2),
-                      Row(
-                        children: [
-                          Container(
-                            width: 7,
-                            height: 7,
-                            decoration: BoxDecoration(
-                              color: rt.isConnected
-                                  ? p.success
-                                  : (rt.isBusyConnecting ? p.warn : p.textMuted),
-                              shape: BoxShape.circle,
+                      if (otherUnread > 0) ...[
+                        const SizedBox(width: 4),
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                          decoration: BoxDecoration(
+                            color: p.danger,
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                          child: Text(
+                            toPersianDigits(otherUnread),
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 9.5,
+                              fontWeight: FontWeight.w800,
                             ),
                           ),
-                          const SizedBox(width: 6),
-                          Flexible(
-                            child: Text(
-                              statusSummary,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                color: p.textSecondary,
-                                fontSize: 11.5,
-                                fontWeight: FontWeight.w500,
-                              ),
-                            ),
-                          ),
-                          const SizedBox(width: 2),
-                          Icon(
-                            Icons.keyboard_arrow_down_rounded,
-                            size: 15,
-                            color: p.textMuted,
-                          ),
-                          if (otherUnread > 0) ...[
-                            const SizedBox(width: 4),
-                            Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
-                              decoration: BoxDecoration(
-                                color: p.danger,
-                                borderRadius: BorderRadius.circular(999),
-                              ),
-                              child: Text(
-                                toPersianDigits(otherUnread),
-                                style: const TextStyle(
-                                  color: Colors.white,
-                                  fontSize: 9.5,
-                                  fontWeight: FontWeight.w800,
-                                ),
-                              ),
-                            ),
-                          ],
-                        ],
-                      ),
+                        ),
+                      ],
+                      const SizedBox(width: 2),
+                      Icon(Icons.keyboard_arrow_down_rounded, size: 16, color: p.textMuted),
                     ],
                   ),
                 ),
               ),
-              const SizedBox(width: 6),
+              const SizedBox(width: 4),
               FrostedIconButton(
                 palette: p,
                 bare: true,
-                icon: Icons.photo_library_outlined,
-                tooltip: 'تصاویر و اسلایدهای کلاس',
+                icon: _showSearch ? Icons.close_rounded : Icons.search_rounded,
+                tooltip: 'جستجو در چت',
                 size: 36,
-                active: rt.sharedImages.isNotEmpty,
-                badgeDot: rt.unreadSharedCount > 0 || rt.sharedImages.isNotEmpty,
-                badgeColor: p.accent,
-                onTap: widget.onOpenClassMedia,
-              ),
-              FrostedIconButton(
-                palette: p,
-                bare: true,
-                icon: Icons.tune_rounded,
-                tooltip: 'اتصال، تایمر و تنظیمات ربات',
-                size: 36,
-                active: c.anyTimerActive || rt.config.autoRepeat,
-                badgeDot: c.anyTimerActive,
-                badgeColor: p.accent,
-                onTap: widget.onOpenConnection,
+                active: _showSearch,
+                onTap: () {
+                  setState(() {
+                    _showSearch = !_showSearch;
+                    if (!_showSearch) {
+                      _searchCtrl.clear();
+                      c.setChatSearch('');
+                    }
+                  });
+                },
               ),
               if (!c.hasAnyVadanaLogin) ...[
                 const SizedBox(width: 4),
@@ -373,14 +399,182 @@ class _LiveChatScreenState extends State<LiveChatScreen> {
           ),
         ),
 
-        // 2. ONE Unified Live Voice & Active Slide Pill Strip
+        // 1.5 One-Tap Labeled Quick Action Bar (Bot, Slides, Class Voice, Connection/Timer, Old Chats)
+        SizedBox(
+          height: 44,
+          child: ListView(
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 6),
+            children: [
+              _QuickActionPill(
+                key: const Key('live_chat_quick_bot_pill'),
+                palette: p,
+                icon: botActive ? Icons.smart_toy_rounded : Icons.smart_toy_outlined,
+                label: botActive ? 'ربات: فعال' : 'ربات چت',
+                active: botActive,
+                showDot: botActive,
+                dotColor: p.accent,
+                onTap: () => showQuickBotSheet(
+                  context,
+                  controller: c,
+                  palette: p,
+                  onOpenConnectionTab: widget.onOpenConnection,
+                ),
+              ),
+              const SizedBox(width: 8),
+              _QuickActionPill(
+                key: const Key('live_chat_hand_pill'),
+                palette: p,
+                icon: (rt.isConnected && ms.handRaised)
+                    ? Icons.back_hand_rounded
+                    : Icons.back_hand_outlined,
+                label: (rt.isConnected && ms.handRaised) ? 'دست بالا' : 'اجازه صحبت',
+                active: rt.isConnected && ms.handRaised,
+                showDot: rt.isConnected && ms.handRaised,
+                dotColor: p.warn,
+                onTap: () {
+                  if (!rt.isConnected) {
+                    showActionToast(
+                      context,
+                      p,
+                      'ابتدا به یک کلاس متصل شوید تا درخواست اجازه صحبت ارسال شود',
+                      isSuccess: false,
+                    );
+                    return;
+                  }
+                  final wasUp = ms.handRaised;
+                  final ok = c.toggleHandRaised(rt.config.id);
+                  if (ok) {
+                    showActionToast(
+                      context,
+                      p,
+                      wasUp
+                          ? 'دست شما پایین آورده شد'
+                          : 'درخواست اجازه صحبت (دست بالا) ارسال شد',
+                      isSuccess: !wasUp,
+                    );
+                  }
+                },
+              ),
+              const SizedBox(width: 8),
+              _QuickActionPill(
+                key: const Key('live_chat_mic_pill'),
+                palette: p,
+                icon: !rt.isConnected
+                    ? Icons.mic_none_rounded
+                    : (ms.micConnected
+                        ? (ms.micMuted ? Icons.mic_off_rounded : Icons.mic_rounded)
+                        : (ms.hasMicRights ? Icons.mic_none_rounded : Icons.mic_off_outlined)),
+                label: !rt.isConnected
+                    ? 'میکروفون'
+                    : (ms.micConnected
+                        ? (ms.micMuted ? 'میکروفون بسته' : 'در حال صحبت')
+                        : (ms.micConnecting
+                            ? 'اتصال میکروفون...'
+                            : (ms.hasMicRights ? 'شروع صحبت' : 'میکروفون'))),
+                active: rt.isConnected && ((ms.micConnected && !ms.micMuted) || ms.hasMicRights),
+                danger: rt.isConnected && ms.micConnected && ms.micMuted,
+                showDot: rt.isConnected && ms.micConnected && !ms.micMuted,
+                dotColor: p.success,
+                onTap: () async {
+                  if (!rt.isConnected) {
+                    showClassVoiceControlSheet(context, controller: c, palette: p);
+                    return;
+                  }
+                  if (ms.micConnected) {
+                    final wasMuted = ms.micMuted;
+                    c.toggleClassMicMute(rt.config.id);
+                    showActionToast(
+                      context,
+                      p,
+                      wasMuted ? 'میکروفون شما وصل شد 🎙' : 'میکروفون شما بی‌صدا شد 🔇',
+                      isSuccess: wasMuted,
+                    );
+                  } else if (ms.hasMicRights) {
+                    final err = await c.connectClassMic(rt.config.id);
+                    if (context.mounted) {
+                      showActionToast(
+                        context,
+                        p,
+                        err ?? 'در حال اتصال میکروفون به کلاس...',
+                        isSuccess: err == null,
+                      );
+                    }
+                  } else {
+                    showClassVoiceControlSheet(context, controller: c, palette: p);
+                  }
+                },
+                onLongPress: () => showClassVoiceControlSheet(context, controller: c, palette: p),
+              ),
+              const SizedBox(width: 8),
+              _QuickActionPill(
+                key: const Key('live_chat_quick_slides_pill'),
+                palette: p,
+                icon: Icons.photo_library_outlined,
+                label: rt.sharedImages.isNotEmpty
+                    ? 'اسلایدها (${toPersianDigits(rt.sharedImages.length)})'
+                    : 'اسلایدها',
+                active: rt.sharedImages.isNotEmpty || rt.unreadSharedCount > 0,
+                showDot: rt.unreadSharedCount > 0,
+                dotColor: p.accent,
+                onTap: widget.onOpenClassMedia,
+              ),
+              const SizedBox(width: 8),
+              _QuickActionPill(
+                key: const Key('live_chat_quick_voice_pill'),
+                palette: p,
+                icon: c.settings.voiceEnabled
+                    ? (speakingNow ? Icons.graphic_eq_rounded : Icons.volume_up_rounded)
+                    : Icons.volume_off_rounded,
+                label: c.settings.voiceEnabled ? 'صدای کلاس' : 'صدا: بی‌صدا',
+                active: voiceLive && speakingNow,
+                danger: !c.settings.voiceEnabled,
+                showDot: voiceLive,
+                dotColor: p.success,
+                onTap: () => showClassVoiceControlSheet(context, controller: c, palette: p),
+                onLongPress: () {
+                  final next = !c.settings.voiceEnabled;
+                  c.setClassVoiceEnabled(next);
+                  showActionToast(
+                    context,
+                    p,
+                    next ? 'صدای زنده کلاس روشن شد' : 'صدای زنده کلاس بی‌صدا شد',
+                    isSuccess: next,
+                  );
+                },
+              ),
+              const SizedBox(width: 8),
+              _QuickActionPill(
+                key: const Key('live_chat_quick_connect_pill'),
+                palette: p,
+                icon: rt.timerDeadline != null ? Icons.timer_rounded : Icons.link_rounded,
+                label: rt.timerDeadline != null ? 'تایمر فعال' : 'اتصال و تایمر',
+                active: rt.timerDeadline != null,
+                showDot: rt.timerDeadline != null,
+                dotColor: p.accent,
+                onTap: widget.onOpenConnection,
+              ),
+              const SizedBox(width: 8),
+              _QuickActionPill(
+                key: const Key('live_chat_quick_history_pill'),
+                palette: p,
+                icon: Icons.history_rounded,
+                label: 'چت‌های قدیمی',
+                active: false,
+                onTap: () => _showOldChatsSheet(c, p),
+              ),
+            ],
+          ),
+        ),
+
+        // 2. ONE Unified Live Voice & Active Slide Preview Strip (only when connected/live)
         ChatClassMediaStrip(
           controller: c,
           palette: p,
           onOpenFullMedia: widget.onOpenClassMedia,
         ),
 
-        // 2.5 Live Auto-Join Status Alert Strip (when attempting, waiting for professor, or failed)
+        // 2.5 Live Auto-Join Status Alert Strip (2-row layout, never clips text!)
         if (rt.config.automationEnabled &&
             (rt.autoJoinPhase == 'attempting' ||
                 rt.autoJoinPhase == 'not_open' ||
@@ -392,18 +586,9 @@ class _LiveChatScreenState extends State<LiveChatScreen> {
             onOpenAutomation: () => c.selectTab(2),
           ),
 
-        // 2.6 Compact Live Auto-Message Status Pill (shows auto-repeat / greeting state clearly)
-        if (rt.config.autoRepeat ||
-            (rt.config.greetingEnabled && rt.config.greetingText.trim().isNotEmpty))
-          _LiveBotStatusStrip(
-            runtime: rt,
-            palette: p,
-            onTap: widget.onOpenConnection,
-          ),
-
         // 3. Whisper-Quiet Text-Only Filter Tabs with Solar Gold Underline
         Container(
-          height: 40,
+          height: 38,
           decoration: BoxDecoration(
             border: Border(bottom: BorderSide(color: p.hairline)),
           ),
@@ -444,32 +629,6 @@ class _LiveChatScreenState extends State<LiveChatScreen> {
                   ],
                 ),
               ),
-              FrostedIconButton(
-                palette: p,
-                bare: true,
-                icon: Icons.history_rounded,
-                tooltip: 'چت‌های قدیمی',
-                size: 36,
-                active: c.getOldChatSessions().isNotEmpty,
-                onTap: () => _showOldChatsSheet(c, p),
-              ),
-              FrostedIconButton(
-                palette: p,
-                bare: true,
-                icon: _showSearch ? Icons.close_rounded : Icons.search_rounded,
-                tooltip: 'جستجو در چت',
-                size: 36,
-                active: _showSearch,
-                onTap: () {
-                  setState(() {
-                    _showSearch = !_showSearch;
-                    if (!_showSearch) {
-                      _searchCtrl.clear();
-                      c.setChatSearch('');
-                    }
-                  });
-                },
-              ),
               if (rt.messages.isNotEmpty)
                 FrostedIconButton(
                   palette: p,
@@ -509,6 +668,7 @@ class _LiveChatScreenState extends State<LiveChatScreen> {
                   accountLabel: rt.config.label,
                   onOpenConnection: widget.onOpenConnection,
                   onOpenAutomation: () => c.selectTab(2),
+                  onOpenSite: () => c.platform.openUrl(developerSiteUrl),
                 )
               : Stack(
                   children: [
@@ -789,6 +949,100 @@ class _SessionDividerPill extends StatelessWidget {
   }
 }
 
+class _QuickActionPill extends StatelessWidget {
+  const _QuickActionPill({
+    super.key,
+    required this.palette,
+    required this.icon,
+    required this.label,
+    required this.onTap,
+    this.onLongPress,
+    this.active = false,
+    this.danger = false,
+    this.showDot = false,
+    this.dotColor,
+  });
+
+  final AppPalette palette;
+  final IconData icon;
+  final String label;
+  final VoidCallback onTap;
+  final VoidCallback? onLongPress;
+  final bool active;
+  final bool danger;
+  final bool showDot;
+  final Color? dotColor;
+
+  @override
+  Widget build(BuildContext context) {
+    final bg = danger
+        ? palette.dangerBg
+        : (active ? palette.accentBg : palette.cardBg);
+    final bd = danger
+        ? palette.dangerBorder
+        : (active ? palette.accentBorder : palette.cardBorder);
+    final fg = danger
+        ? palette.danger
+        : (active ? palette.accentSoft : palette.textPrimary);
+    final iconCol = danger
+        ? palette.danger
+        : (active ? palette.accent : palette.textSecondary);
+
+    return Material(
+      color: bg,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(999),
+        side: BorderSide(color: bd, width: active ? 1.05 : 0.85),
+      ),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(999),
+        onTap: () {
+          HapticFeedback.selectionClick();
+          onTap();
+        },
+        onLongPress: onLongPress == null
+            ? null
+            : () {
+                HapticFeedback.mediumImpact();
+                onLongPress!();
+              },
+        child: Container(
+          height: 36,
+          padding: const EdgeInsets.symmetric(horizontal: 11),
+          alignment: Alignment.center,
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (showDot) ...[
+                Container(
+                  width: 6,
+                  height: 6,
+                  decoration: BoxDecoration(
+                    color: dotColor ?? palette.accent,
+                    shape: BoxShape.circle,
+                  ),
+                ),
+                const SizedBox(width: 6),
+              ],
+              Icon(icon, size: 15, color: iconCol),
+              const SizedBox(width: 6),
+              Text(
+                label,
+                maxLines: 1,
+                style: TextStyle(
+                  color: fg,
+                  fontSize: 12,
+                  fontWeight: active ? FontWeight.w800 : FontWeight.w600,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class _LiveAutoJoinBanner extends StatelessWidget {
   const _LiveAutoJoinBanner({
     required this.runtime,
@@ -808,127 +1062,77 @@ class _LiveAutoJoinBanner extends StatelessWidget {
     final isNotOpen = runtime.autoJoinPhase == 'not_open';
     final fg = isFailed ? palette.danger : (isNotOpen ? palette.warn : palette.accent);
     final bg = isFailed ? palette.dangerBg : (isNotOpen ? palette.warnBg : palette.accentBg);
-    final brd = isFailed ? palette.dangerBorder : (isNotOpen ? palette.warnBorder : palette.accentBorder);
+    final brd =
+        isFailed ? palette.dangerBorder : (isNotOpen ? palette.warnBorder : palette.accentBorder);
     final retryRem = runtime.autoJoinNextRetryAt != null
         ? runtime.autoJoinNextRetryAt!.difference(DateTime.now()).inSeconds.clamp(0, 999)
         : 0;
-    final retryTxt = retryRem > 0 ? ' • تلاش مجدد تا ${toPersianDigits(retryRem)}ث' : '';
+    final retryTxt = retryRem > 0 ? ' • تلاش بعدی تا ${toPersianDigits(retryRem)}ث' : '';
 
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+        padding: const EdgeInsets.fromLTRB(12, 9, 12, 9),
         decoration: BoxDecoration(
           color: bg,
-          borderRadius: BorderRadius.circular(12),
+          borderRadius: BorderRadius.circular(13),
           border: Border.all(color: brd),
         ),
-        child: Row(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Icon(
-              isFailed
-                  ? Icons.error_outline_rounded
-                  : (isNotOpen ? Icons.hourglass_top_rounded : Icons.bolt_rounded),
-              size: 17,
-              color: fg,
-            ),
-            const SizedBox(width: 8),
-            Expanded(
-              child: Text(
-                '${runtime.autoJoinMessage}$retryTxt',
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(color: fg, fontSize: 11.5, fontWeight: FontWeight.w700),
-              ),
-            ),
-            const SizedBox(width: 6),
-            GestureDetector(
-              onTap: onRetry,
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-                child: Text(
-                  'تلاش',
-                  style: TextStyle(color: palette.textPrimary, fontSize: 11.5, fontWeight: FontWeight.w800),
-                ),
-              ),
-            ),
-            GestureDetector(
-              onTap: onOpenAutomation,
-              child: Icon(Icons.open_in_new_rounded, size: 16, color: fg),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _LiveBotStatusStrip extends StatelessWidget {
-  const _LiveBotStatusStrip({
-    required this.runtime,
-    required this.palette,
-    required this.onTap,
-  });
-
-  final AccountRuntime runtime;
-  final AppPalette palette;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final cfg = runtime.config;
-    final rs = runtime.repeatLiveStatus;
-    final state = (rs['state'] ?? '').toString();
-    String label;
-    if (cfg.autoRepeat && state == 'counting') {
-      final cnt = (rs['count'] as num?)?.toInt() ?? 0;
-      final thr = (rs['threshold'] as num?)?.toInt() ?? cfg.repeatCount;
-      final txt = (rs['text'] ?? '').toString();
-      final shortTxt = txt.length > 16 ? '${txt.substring(0, 15)}…' : txt;
-      label = 'ربات تکرار در حال شمارش «$shortTxt»: ${toPersianDigits(cnt)} از ${toPersianDigits(thr)}';
-    } else if (cfg.autoRepeat &&
-        state == 'cooldown' &&
-        ((rs['cooldown_remaining'] as num?)?.toInt() ?? 0) > 0) {
-      label =
-          'ربات تکرار در حالت مکث (${toPersianDigits((rs['cooldown_remaining'] as num).toInt())} ثانیه)';
-    } else if (cfg.autoRepeat && cfg.greetingEnabled) {
-      label = 'پیام خودکار فعال: تکرار (${toPersianDigits(cfg.repeatCount)}×) + پیام ورود';
-    } else if (cfg.autoRepeat) {
-      label = 'ربات تکرار خودکار فعال (${toPersianDigits(cfg.repeatCount)} تکرار در ${toPersianDigits(cfg.repeatWindow)}ث)';
-    } else {
-      label = 'پیام ورود یک‌بار فعال: «${cfg.greetingText}»';
-    }
-
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 0, 16, 6),
-      child: GestureDetector(
-        onTap: onTap,
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
-          decoration: BoxDecoration(
-            color: palette.accentBg,
-            borderRadius: BorderRadius.circular(10),
-            border: Border.all(color: palette.accentBorder.withValues(alpha: 0.45)),
-          ),
-          child: Row(
-            children: [
-              Icon(Icons.smart_toy_outlined, size: 15, color: palette.accent),
-              const SizedBox(width: 7),
-              Expanded(
-                child: Text(
-                  label,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    color: palette.accentSoft,
-                    fontSize: 11.5,
-                    fontWeight: FontWeight.w700,
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.only(top: 1),
+                  child: Icon(
+                    isFailed
+                        ? Icons.error_outline_rounded
+                        : (isNotOpen ? Icons.hourglass_top_rounded : Icons.bolt_rounded),
+                    size: 17,
+                    color: fg,
                   ),
                 ),
-              ),
-              Icon(Icons.tune_rounded, size: 14, color: palette.accent),
-            ],
-          ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    '${runtime.autoJoinMessage}$retryTxt',
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: fg,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                      height: 1.45,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                GlassPillButton(
+                  palette: palette,
+                  height: 30,
+                  radius: 9,
+                  icon: Icons.refresh_rounded,
+                  label: 'تلاش مجدد',
+                  onPressed: onRetry,
+                ),
+                const SizedBox(width: 8),
+                GlassPillButton(
+                  palette: palette,
+                  height: 30,
+                  radius: 9,
+                  icon: Icons.open_in_new_rounded,
+                  label: 'کلاس‌ها',
+                  onPressed: onOpenAutomation,
+                ),
+              ],
+            ),
+          ],
         ),
       ),
     );
@@ -1101,6 +1305,7 @@ class _EmptyChatHero extends StatelessWidget {
     required this.accountLabel,
     required this.onOpenConnection,
     required this.onOpenAutomation,
+    required this.onOpenSite,
   });
 
   final AppPalette palette;
@@ -1108,6 +1313,7 @@ class _EmptyChatHero extends StatelessWidget {
   final String accountLabel;
   final VoidCallback onOpenConnection;
   final VoidCallback onOpenAutomation;
+  final VoidCallback onOpenSite;
 
   @override
   Widget build(BuildContext context) {
@@ -1172,6 +1378,12 @@ class _EmptyChatHero extends StatelessWidget {
                   onPressed: onOpenAutomation,
                 ),
               ],
+              const SizedBox(height: 12),
+              DeveloperSiteFooter(
+                palette: palette,
+                compact: true,
+                onTap: onOpenSite,
+              ),
             ],
           ),
         ),

@@ -622,7 +622,7 @@ class AccountConfig {
     this.preJoinMins = 2,
     this.disconnectOnEnd = true,
     this.switchToChat = true,
-    this.autoRepeat = false,
+    this.autoRepeat = true,
     this.repeatCount = 3,
     this.repeatWindow = 60,
     this.repeatCooldown = 120,
@@ -702,7 +702,7 @@ class AccountConfig {
         preJoinMins: (d['pre_join_mins'] as num?)?.toInt() ?? 2,
         disconnectOnEnd: d['disconnect_on_end'] != false,
         switchToChat: d['switch_to_chat'] != false,
-        autoRepeat: d['auto_repeat'] == true,
+        autoRepeat: d['auto_repeat'] != false,
         repeatCount: (d['repeat_count'] as num?)?.toInt() ?? 3,
         repeatWindow: (d['repeat_window'] as num?)?.toInt() ?? 60,
         repeatCooldown: (d['repeat_cooldown'] as num?)?.toInt() ?? 120,
@@ -1135,5 +1135,56 @@ class VoiceSpeakerInfo {
         streamId: streamId,
         isSpeaking: isSpeaking ?? this.isSpeaking,
         rms: rms ?? this.rms,
+      );
+}
+
+class ClassMicState {
+  const ClassMicState({
+    this.roomUserId = '',
+    this.role = 'viewer',
+    this.handRaised = false,
+    this.voipForParticipants = false,
+    this.hasMicRights = false,
+    this.micConnecting = false,
+    this.micConnected = false,
+    this.micPublishing = false,
+    this.micMuted = false,
+    this.micLevel = 0.0,
+  });
+
+  final String roomUserId;
+  final String role;
+  final bool handRaised;
+  final bool voipForParticipants;
+  final bool hasMicRights;
+  final bool micConnecting;
+  final bool micConnected;
+  final bool micPublishing;
+  final bool micMuted;
+  final double micLevel;
+
+  ClassMicState copyWith({
+    String? roomUserId,
+    String? role,
+    bool? handRaised,
+    bool? voipForParticipants,
+    bool? hasMicRights,
+    bool? micConnecting,
+    bool? micConnected,
+    bool? micPublishing,
+    bool? micMuted,
+    double? micLevel,
+  }) =>
+      ClassMicState(
+        roomUserId: roomUserId ?? this.roomUserId,
+        role: role ?? this.role,
+        handRaised: handRaised ?? this.handRaised,
+        voipForParticipants: voipForParticipants ?? this.voipForParticipants,
+        hasMicRights: hasMicRights ?? this.hasMicRights,
+        micConnecting: micConnecting ?? this.micConnecting,
+        micConnected: micConnected ?? this.micConnected,
+        micPublishing: micPublishing ?? this.micPublishing,
+        micMuted: micMuted ?? this.micMuted,
+        micLevel: micLevel ?? this.micLevel,
       );
 }

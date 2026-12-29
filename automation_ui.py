@@ -967,6 +967,13 @@ class AutomationTabWidget(QWidget):
         self._active_acc_pill.setAlignment(Qt.AlignmentFlag.AlignCenter)
         sb_lay.addWidget(self._active_acc_pill)
 
+        self._min_clock_pill = QLabel("--:--")
+        self._min_clock_pill.setObjectName("IpChip")
+        self._min_clock_pill.setFixedHeight(23)
+        self._min_clock_pill.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._min_clock_pill.setVisible(False)
+        sb_lay.addWidget(self._min_clock_pill)
+
         self.auto_status_pill = QLabel("متوقف")
         self.auto_status_pill.setObjectName("StatePill")
         self.auto_status_pill.setFixedHeight(23)
@@ -982,6 +989,7 @@ class AutomationTabWidget(QWidget):
         cw.setContentsMargins(18, 12, 18, 4)
 
         clk_card = self._make_card(self._get_theme, radius=13)
+        self._clk_card = clk_card
         cl = QHBoxLayout(clk_card)
         cl.setContentsMargins(14, 9, 14, 9)
         cl.setSpacing(10)
@@ -1024,7 +1032,7 @@ class AutomationTabWidget(QWidget):
         self.quick_auto_title.setObjectName("CardTitle")
         self.quick_auto_chk = self._make_toggle(self._get_theme)
         self.quick_auto_chk.toggled.connect(self._on_auto_enabled_toggled)
-        self.vpn_probe_btn = QPushButton("تست اتصال بدون VPN")
+        self.vpn_probe_btn = QPushButton("تست عبور از VPN")
         self.vpn_probe_btn.setObjectName("GlassBtn")
         self.vpn_probe_btn.setFixedHeight(26)
         self.vpn_probe_btn.setToolTip("بررسی اتصال مستقیم کلاس‌ها به سرور دانشگاه حتی هنگام روشن بودن VPN")
@@ -1193,7 +1201,7 @@ class AutomationTabWidget(QWidget):
         act_row.setSpacing(10)
         self.remember_pw_chk = self._make_toggle(self._get_theme)
         self.remember_pw_chk.toggled.connect(self._on_form_field_changed)
-        rem_lbl = QLabel("ذخیره رمز امن (DPAPI)")
+        rem_lbl = QLabel("ذخیره امن رمز عبور")
         rem_lbl.setObjectName("MiniMeta")
         act_row.addWidget(self.remember_pw_chk)
         act_row.addWidget(rem_lbl)
@@ -1307,13 +1315,12 @@ class AutomationTabWidget(QWidget):
 
         self.auto_enabled_chk = self._make_toggle(self._get_theme)
         self.auto_enabled_chk.toggled.connect(self._on_auto_enabled_toggled)
-        al.addWidget(
-            self._make_setting_row(
-                "فعال‌سازی ورود خودکار برای این اکانت",
-                "بر اساس برنامه هفتگی همین اکانت و ساعت دقیق ایران، به صورت مستقل و همزمان وارد کلاس می‌شود.",
-                self.auto_enabled_chk,
-            )
+        self._auto_enabled_row = self._make_setting_row(
+            "فعال‌سازی ورود خودکار برای این اکانت",
+            "ورود خودکار سر ساعت بر اساس برنامه هفتگی همین اکانت.",
+            self.auto_enabled_chk,
         )
+        al.addWidget(self._auto_enabled_row)
 
         self.next_class_banner = QLabel("کلاسی برای زمان‌بندی وجود ندارد.")
         self.next_class_banner.setObjectName("AutoSummaryBanner")
@@ -1690,13 +1697,16 @@ class AutomationTabWidget(QWidget):
             ren_btn.clicked.connect(lambda _=False, x=aid: self.rename_account_requested.emit(x))
             acts.addWidget(ren_btn)
 
-            if can_delete:
-                del_btn = QPushButton("حذف")
-                del_btn.setObjectName("GlassBtn")
-                del_btn.setFixedHeight(27)
-                del_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-                del_btn.clicked.connect(lambda _=False, x=aid: self.delete_account_requested.emit(x))
-                acts.addWidget(del_btn)
+            del_btn = QPushButton("حذف")
+            del_btn.setObjectName("GlassBtn")
+            del_btn.setFixedHeight(27)
+            del_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            del_btn.setStyleSheet(
+                f"QPushButton {{ background-color: {t['danger_bg']}; border: 1px solid {t['danger_border']}; "
+                f"border-radius: 8px; padding: 0 10px; font-size: 11px; font-weight: 700; color: {t['danger_soft']}; }}"
+            )
+            del_btn.clicked.connect(lambda _=False, x=aid: self.delete_account_requested.emit(x))
+            acts.addWidget(del_btn)
 
             cl.addLayout(acts)
             self._all_acc_lay.addWidget(card)
@@ -2106,6 +2116,20 @@ class AutomationTabWidget(QWidget):
         now = self._clock.now()
         self.jalali_lbl.setText(format_jalali_full(now))
         self.clock_lbl.setText(now.strftime("%H:%M:%S"))
+        if hasattr(self, "_min_clock_pill"):
+            self._min_clock_pill.setText(f"{format_jalali_numeric(now)}  •  {now.strftime('%H:%M')}")
+
+    def set_ui_style(self, style: str) -> None:
+        """Compact 1-row top chrome in Minimalism mode; full classic stacked cards in Modern mode."""
+        is_min = str(style).strip().lower() == "minimal"
+        if hasattr(self, "_clk_card"):
+            self._clk_card.setVisible(not is_min)
+        if hasattr(self, "_min_clock_pill"):
+            self._min_clock_pill.setVisible(is_min)
+        if hasattr(self, "_auto_enabled_row"):
+            self._auto_enabled_row.setVisible(not is_min)
+        if hasattr(self, "_active_acc_pill"):
+            self._active_acc_pill.setVisible(not is_min)
 
     # ------------------------------------------------------------------ Vadamap Search (Per-Account)
     def _set_login_status(self, account_id: str, text: str) -> None:

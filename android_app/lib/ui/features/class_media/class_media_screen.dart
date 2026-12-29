@@ -28,11 +28,12 @@ void showClassVoiceControlSheet(
         final s = controller.settings;
         final rt = controller.activeRuntime;
         final speakers = rt.voiceSpeakers;
+        final ms = rt.micState;
 
         return SafeArea(
           top: false,
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(18, 12, 18, 20),
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(18, 12, 18, 22),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -48,6 +49,215 @@ void showClassVoiceControlSheet(
                   ),
                 ),
                 const SizedBox(height: 16),
+
+                // My Microphone & Raise Hand Card (always visible so users find it immediately)
+                GlassCard(
+                  key: const Key('voice_sheet_my_mic_card'),
+                  palette: palette,
+                  radius: 16,
+                  borderColor: rt.isConnected && ms.micConnected && !ms.micMuted
+                      ? palette.accentBorder
+                      : palette.cardBorder,
+                  padding: const EdgeInsets.all(14),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Container(
+                            width: 36,
+                            height: 36,
+                            decoration: BoxDecoration(
+                              color: rt.isConnected && ms.micConnected && !ms.micMuted
+                                  ? palette.accentBg
+                                  : (rt.isConnected && ms.micConnected && ms.micMuted
+                                      ? palette.dangerBg
+                                      : palette.inputBg),
+                              shape: BoxShape.circle,
+                            ),
+                            child: Icon(
+                              rt.isConnected && ms.micConnected && ms.micMuted
+                                  ? Icons.mic_off_rounded
+                                  : Icons.mic_rounded,
+                              size: 19,
+                              color: rt.isConnected && ms.micConnected && !ms.micMuted
+                                  ? palette.accent
+                                  : (rt.isConnected && ms.micConnected && ms.micMuted
+                                      ? palette.danger
+                                      : palette.textSecondary),
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  'میکروفون و اجازه صحبت شما',
+                                  style: TextStyle(
+                                    color: palette.textPrimary,
+                                    fontSize: 13.5,
+                                    fontWeight: FontWeight.w800,
+                                  ),
+                                ),
+                                const SizedBox(height: 2),
+                                Text(
+                                  !rt.isConnected
+                                      ? 'پس از اتصال به کلاس می‌توانید دست بالا ببرید و صحبت کنید'
+                                      : (ms.micConnected
+                                          ? (ms.micMuted
+                                              ? 'میکروفون وصل اما بی‌صدا است'
+                                              : 'میکروفون وصل و صدای شما در حال ارسال است')
+                                          : (ms.hasMicRights
+                                              ? '✓ دسترسی میکروفون از طرف میزبان فعال است'
+                                              : '⏳ برای صحبت ابتدا از میزبان اجازه بگیرید')),
+                                  style: TextStyle(
+                                    color: !rt.isConnected
+                                        ? palette.textMuted
+                                        : (ms.hasMicRights || ms.micConnected
+                                            ? palette.success
+                                            : palette.warn),
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                      if (rt.isConnected && ms.micConnected && !ms.micMuted) ...[
+                        const SizedBox(height: 10),
+                        ClipRRect(
+                          borderRadius: BorderRadius.circular(999),
+                          child: LinearProgressIndicator(
+                            value: ms.micLevel.clamp(0.05, 1.0),
+                            minHeight: 5,
+                            backgroundColor: palette.inputBg,
+                            valueColor: AlwaysStoppedAnimation<Color>(palette.accent),
+                          ),
+                        ),
+                      ],
+                      const SizedBox(height: 12),
+                      GlassPillButton(
+                        palette: palette,
+                        expand: true,
+                        height: 40,
+                        radius: 12,
+                        active: rt.isConnected && ms.handRaised,
+                        icon: (rt.isConnected && ms.handRaised)
+                            ? Icons.back_hand_rounded
+                            : Icons.back_hand_outlined,
+                        label: (rt.isConnected && ms.handRaised)
+                            ? 'پایین آوردن دست (لغو درخواست)'
+                            : 'درخواست اجازه صحبت از میزبان (دست بالا)',
+                        onPressed: () {
+                          if (!rt.isConnected) {
+                            showActionToast(
+                              context,
+                              palette,
+                              'ابتدا به یک کلاس متصل شوید تا درخواست اجازه صحبت ارسال شود',
+                              isSuccess: false,
+                            );
+                            return;
+                          }
+                          final wasUp = ms.handRaised;
+                          final ok = controller.toggleHandRaised(rt.config.id);
+                          if (ok) {
+                            showActionToast(
+                              context,
+                              palette,
+                              wasUp
+                                  ? 'دست شما پایین آورده شد'
+                                  : 'درخواست اجازه صحبت برای میزبان ارسال شد',
+                              isSuccess: !wasUp,
+                            );
+                          }
+                        },
+                      ),
+                      const SizedBox(height: 8),
+                      if (rt.isConnected && ms.micConnected)
+                        Row(
+                          children: [
+                            Expanded(
+                              flex: 3,
+                              child: PrimaryGlowButton(
+                                palette: palette,
+                                height: 42,
+                                radius: 12,
+                                danger: !ms.micMuted,
+                                icon: ms.micMuted ? Icons.mic_rounded : Icons.mic_off_rounded,
+                                label: ms.micMuted ? 'وصل میکروفون' : 'بی‌صدا کردن (Mute)',
+                                onPressed: () {
+                                  final wasMuted = ms.micMuted;
+                                  controller.toggleClassMicMute(rt.config.id);
+                                  showActionToast(
+                                    context,
+                                    palette,
+                                    wasMuted ? 'میکروفون شما وصل شد 🎙' : 'میکروفون بی‌صدا شد 🔇',
+                                    isSuccess: wasMuted,
+                                  );
+                                },
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              flex: 2,
+                              child: GlassPillButton(
+                                palette: palette,
+                                height: 42,
+                                radius: 12,
+                                color: palette.danger,
+                                borderColor: palette.dangerBorder,
+                                bgColor: palette.dangerBg,
+                                icon: Icons.call_end_rounded,
+                                label: 'قطع میکروفون',
+                                onPressed: () async {
+                                  await controller.disconnectClassMic(rt.config.id);
+                                  if (context.mounted) {
+                                    showActionToast(
+                                      context,
+                                      palette,
+                                      'اتصال میکروفون قطع شد',
+                                      isSuccess: false,
+                                    );
+                                  }
+                                },
+                              ),
+                            ),
+                          ],
+                        )
+                      else
+                        PrimaryGlowButton(
+                          palette: palette,
+                          height: 42,
+                          radius: 12,
+                          loading: rt.isConnected && ms.micConnecting,
+                          icon: Icons.mic_rounded,
+                          label: !rt.isConnected
+                              ? 'پس از اتصال به کلاس فعال می‌شود'
+                              : (ms.hasMicRights
+                                  ? 'اتصال میکروفون و شروع صحبت'
+                                  : 'منتظر تایید دسترسی میکروفون توسط میزبان'),
+                          onPressed: (rt.isConnected && ms.hasMicRights)
+                              ? () async {
+                                  final err = await controller.connectClassMic(rt.config.id);
+                                  if (context.mounted) {
+                                    showActionToast(
+                                      context,
+                                      palette,
+                                      err ?? 'در حال اتصال میکروفون به کلاس...',
+                                      isSuccess: err == null,
+                                    );
+                                  }
+                                }
+                              : null,
+                        ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 16),
+
                 Row(
                   children: [
                     Container(
@@ -812,7 +1022,7 @@ class _ClassMediaScreenState extends State<ClassMediaScreen> {
           ),
         ),
 
-        // 4. Clear Gallery Prev/Next Controls + PDF Pager + Thumb-Zone Action Deck
+        // 4. Thumb-Zone 44dp Prev/Next Controls + PDF Pager + Quick Action Deck
         if (active != null) ...[
           if (sortedItems.length > 1)
             Padding(
@@ -822,7 +1032,7 @@ class _ClassMediaScreenState extends State<ClassMediaScreen> {
                   Expanded(
                     child: GlassPillButton(
                       palette: p,
-                      height: 38,
+                      height: 44,
                       radius: 999,
                       icon: Icons.chevron_right_rounded,
                       label: 'قبلی',
@@ -836,12 +1046,12 @@ class _ClassMediaScreenState extends State<ClassMediaScreen> {
                     ),
                   ),
                   Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
                     child: Text(
-                      '${toPersianDigits(activeIdx + 1)} از ${toPersianDigits(sortedItems.length)}',
+                      'صفحه ${toPersianDigits(activeIdx + 1)} از ${toPersianDigits(sortedItems.length)}',
                       style: TextStyle(
                         color: p.textPrimary,
-                        fontSize: 13,
+                        fontSize: 12.5,
                         fontWeight: FontWeight.w800,
                       ),
                     ),
@@ -849,7 +1059,7 @@ class _ClassMediaScreenState extends State<ClassMediaScreen> {
                   Expanded(
                     child: GlassPillButton(
                       palette: p,
-                      height: 38,
+                      height: 44,
                       radius: 999,
                       icon: Icons.chevron_left_rounded,
                       label: 'بعدی',
@@ -949,54 +1159,66 @@ class _ClassMediaScreenState extends State<ClassMediaScreen> {
               ),
             ),
 
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 12, 16, 10),
-            child: Row(
+          SizedBox(
+            height: 64,
+            child: ListView(
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
               children: [
-                Expanded(
-                  flex: 5,
-                  child: PrimaryGlowButton(
-                    palette: p,
-                    label: 'تحلیل با جمنای',
-                    icon: Icons.auto_awesome_rounded,
-                    height: 44,
-                    radius: 999,
-                    onPressed: () => c.askGeminiAboutSharedImage(active),
-                  ),
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  flex: 3,
-                  child: GlassPillButton(
-                    palette: p,
-                    height: 44,
-                    radius: 999,
-                    icon: Icons.download_rounded,
-                    label: 'ذخیره',
-                    onPressed: () async {
-                      HapticFeedback.lightImpact();
-                      final res = await c.saveSharedItemToGallery(active);
-                      if (context.mounted) {
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          SnackBar(
-                            content: Text(
-                              res.ok
-                                  ? '✓ تصویر در گالری ذخیره شد (${res.path})'
-                                  : 'خطا در ذخیره تصویر: ${res.error}',
-                            ),
-                          ),
-                        );
-                      }
-                    },
-                  ),
+                PrimaryGlowButton(
+                  palette: p,
+                  fullWidth: false,
+                  label: 'پرسش از جمنای',
+                  icon: Icons.auto_awesome_rounded,
+                  height: 44,
+                  radius: 999,
+                  onPressed: () => c.askGeminiAboutSharedImage(active),
                 ),
                 const SizedBox(width: 8),
-                FrostedIconButton(
+                GlassPillButton(
                   palette: p,
+                  height: 44,
+                  radius: 999,
+                  active: c.settings.voiceEnabled && speaking.isNotEmpty,
+                  color: !c.settings.voiceEnabled ? p.danger : null,
+                  borderColor: !c.settings.voiceEnabled ? p.dangerBorder : null,
+                  bgColor: !c.settings.voiceEnabled ? p.dangerBg : null,
+                  icon: c.settings.voiceEnabled
+                      ? (speaking.isNotEmpty ? Icons.graphic_eq_rounded : Icons.volume_up_rounded)
+                      : Icons.volume_off_rounded,
+                  label: c.settings.voiceEnabled ? 'صدای کلاس' : 'صدا: بی‌صدا',
+                  onPressed: () => showClassVoiceControlSheet(context, controller: c, palette: p),
+                ),
+                const SizedBox(width: 8),
+                GlassPillButton(
+                  palette: p,
+                  height: 44,
+                  radius: 999,
+                  icon: Icons.download_rounded,
+                  label: 'ذخیره',
+                  onPressed: () async {
+                    HapticFeedback.lightImpact();
+                    final res = await c.saveSharedItemToGallery(active);
+                    if (context.mounted) {
+                      showActionToast(
+                        context,
+                        p,
+                        res.ok
+                            ? 'تصویر در گالری ذخیره شد'
+                            : 'خطا در ذخیره تصویر: ${res.error}',
+                        isSuccess: res.ok,
+                      );
+                    }
+                  },
+                ),
+                const SizedBox(width: 8),
+                GlassPillButton(
+                  palette: p,
+                  height: 44,
+                  radius: 999,
                   icon: Icons.share_rounded,
-                  tooltip: 'اشتراک‌گذاری تصویر',
-                  size: 44,
-                  onTap: () => c.shareSharedItem(active),
+                  label: 'اشتراک',
+                  onPressed: () => c.shareSharedItem(active),
                 ),
               ],
             ),

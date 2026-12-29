@@ -48,6 +48,7 @@ class AccountRuntime {
   int unreadSharedCount = 0;
   SharedMediaStatus shareStatus = const SharedMediaStatus();
   final List<VoiceSpeakerInfo> voiceSpeakers = <VoiceSpeakerInfo>[];
+  ClassMicState micState = const ClassMicState();
 
   SharedClassItem? get activeSharedItem {
     if (sharedImages.isEmpty) return null;
@@ -146,8 +147,12 @@ class AppController extends ChangeNotifier {
 
   // Navigation: 0=چت, 1=اتصال, 2=اتوماسیون, 3=آزمون‌ها, 4=جمنای, 5=گزارشات, 6=تنظیمات, 7=تصاویر
   int currentTabIndex = 0;
-  // Automation sub-tab: 0=برنامه, 1=اکانت‌ها, 2=وادانا, 3=لاگ
+  // Connection sub-tab: 0=ربات پیام خودکار, 1=اتصال دستی و تایمر
+  int connectionSubTab = 0;
+  // Automation sub-tab: 0=برنامه و دروس, 1=ورود وادانا, 2=اکانت‌ها و لاگ
   int automationSubTab = 0;
+  // Settings category: bot|general|network|media|gemini|all
+  String settingsCategory = 'bot';
 
   // Live chat UI filters & Gallery view state
   String chatFilter = 'all'; // all|public|private|presenters|hosts
@@ -173,7 +178,10 @@ class AppController extends ChangeNotifier {
   String _streamingUserId = '';
   String _streamingModelId = '';
   StreamSubscription<Uint8List>? _micSub;
+  StreamSubscription<({String accountId, Uint8List flvPayload, double rms})>? _classMicSub;
   StreamSubscription<Map<String, dynamic>>? _nativeEventSub;
+  String _classMicPublishingAccountId = '';
+  DateTime? _lastMicLevelUiAt;
 
   Timer? _tickTimer;
   bool initialized = false;
@@ -244,6 +252,18 @@ class AppController extends ChangeNotifier {
       activeAccountOnly: settings.voiceActiveAccountOnly,
     );
 
+    _classMicSub = platform.classMicEncodedStream.listen((ev) {
+      final rt = runtimes[ev.accountId];
+      if (rt == null || rt.watcher == null) return;
+      rt.watcher!.sendMicAudioFlvPayload(ev.flvPayload, rms: ev.rms);
+      final now = DateTime.now();
+      if (_lastMicLevelUiAt == null || now.difference(_lastMicLevelUiAt!).inMilliseconds >= 140) {
+        _lastMicLevelUiAt = now;
+        rt.micState = rt.micState.copyWith(micLevel: ev.rms);
+        notifyListeners();
+      }
+    });
+
     _nativeEventSub = platform.nativeEvents.listen((ev) {
       final evName = ev['event']?.toString() ?? '';
       if (evName == 'exact_alarm_fired') {
@@ -292,8 +312,38 @@ class AppController extends ChangeNotifier {
     notifyListeners();
   }
 
+  void setConnectionSubTab(int index) {
+    if (index < 0 || index > 1) return;
+    if (connectionSubTab == index) return;
+    connectionSubTab = index;
+    notifyListeners();
+  }
+
+  void openConnectionTab({int subTab = 0}) {
+    connectionSubTab = subTab.clamp(0, 1);
+    currentTabIndex = 1;
+    notifyListeners();
+  }
+
+  void setSettingsCategory(String category) {
+    const valid = {'bot', 'general', 'network', 'media', 'gemini', 'all'};
+    if (!valid.contains(category) || settingsCategory == category) return;
+    settingsCategory = category;
+    notifyListeners();
+  }
+
+  void openSettingsCategory(String category) {
+    const valid = {'bot', 'general', 'network', 'media', 'gemini', 'all'};
+    if (valid.contains(category)) {
+      settingsCategory = category;
+    }
+    currentTabIndex = 6;
+    unawaited(refreshPermissionsAndVpn());
+    notifyListeners();
+  }
+
   void setAutomationSubTab(int index) {
-    if (index < 0 || index > 3) return;
+    if (index < 0 || index > 2) return;
     if (automationSubTab == index) return;
     automationSubTab = index;
     notifyListeners();
@@ -301,7 +351,7 @@ class AppController extends ChangeNotifier {
 
   /// Navigates directly to the Vadana login view (Automation tab -> ورود وادانا).
   void openVadanaLogin() {
-    automationSubTab = 2;
+    automationSubTab = 1;
     currentTabIndex = 2;
     notifyListeners();
   }
@@ -429,7 +479,8 @@ class AppController extends ChangeNotifier {
   }
 
   Future<void> _syncForegroundService() async {
-    final needMic = geminiState == 'connected' && !micMuted;
+    final anyClassMic = runtimes.values.any((r) => r.micState.micPublishing || r.micState.micConnected);
+    final needMic = (geminiState == 'connected' && !micMuted) || anyClassMic;
     final needBg = anyAccountConnected || anyTimerActive || anyAutomationEnabled || needMic;
     await platform.setBootAutomationFlag(anyAutomationEnabled);
 
@@ -507,18 +558,33 @@ class AppController extends ChangeNotifier {
   }
 
   Future<bool> removeAccount(String accountId) async {
-    if (settings.accounts.length <= 1) return false;
     final rt = runtimes[accountId];
     if (rt == null) return false;
+    final deletedLabel = rt.config.label;
     await disconnectAccount(accountId, reason: 'حذف اکانت');
     cancelTimer(accountId);
-    runtimes.remove(accountId);
-    settings.accounts.removeWhere((a) => a.id == accountId);
     examController.removeAccount(accountId);
     await settingsRepo.deleteAccountPassword(accountId);
-    if (settings.activeAccountId == accountId) {
-      settings.activeAccountId = settings.accounts.first.id;
-      examController.setActiveAccount(activeRuntime.config.id, activeRuntime.config.label);
+    await chatHistoryRepo.clearAccountHistory(accountId);
+
+    if (settings.accounts.length <= 1) {
+      // Sole remaining account: replace with a brand-new empty default account
+      runtimes.remove(accountId);
+      settings.accounts.clear();
+      final freshCfg = AccountConfig(id: 'acc_1', label: 'اکانت ۱');
+      settings.accounts.add(freshCfg);
+      runtimes[freshCfg.id] = AccountRuntime(config: freshCfg);
+      settings.activeAccountId = freshCfg.id;
+      examController.setActiveAccount(freshCfg.id, freshCfg.label);
+      addLog('warn', 'اکانت «$deletedLabel» حذف و بازنشانی شد.');
+    } else {
+      runtimes.remove(accountId);
+      settings.accounts.removeWhere((a) => a.id == accountId);
+      if (settings.activeAccountId == accountId) {
+        settings.activeAccountId = settings.accounts.first.id;
+        examController.setActiveAccount(activeRuntime.config.id, activeRuntime.config.label);
+      }
+      addLog('warn', 'اکانت «$deletedLabel» حذف شد.');
     }
     await settingsRepo.save(settings);
     await _syncForegroundService();
@@ -578,6 +644,18 @@ class AppController extends ChangeNotifier {
     rt.watcher?.configureGreeting(c.greetingEnabled, c.greetingText);
 
     settingsRepo.save(settings);
+    notifyListeners();
+  }
+
+  void resetAccountGreeting(String accountId) {
+    final rt = runtimes[accountId];
+    if (rt == null) return;
+    rt.watcher?.resetGreetingSent();
+    addLog(
+      'info',
+      'سابقه پیام ورود این جلسه برای «${rt.config.label}» بازنشانی شد.',
+      accountLabel: rt.config.label,
+    );
     notifyListeners();
   }
 
@@ -686,7 +764,12 @@ class AppController extends ChangeNotifier {
     rt.activeAutoCourseId = '';
     rt.activeAutoEndDt = null;
     rt.voiceSpeakers.clear();
+    rt.micState = const ClassMicState();
     rt.shareStatus = const SharedMediaStatus();
+    if (_classMicPublishingAccountId == accountId) {
+      _classMicPublishingAccountId = '';
+      await platform.stopClassMicPublish();
+    }
     await platform.clearClassVoiceAccount(accountId);
     await _syncForegroundService();
     notifyListeners();
@@ -890,6 +973,31 @@ class AppController extends ChangeNotifier {
                   ? sp.copyWith(isSpeaking: sp.isSpeaking || prev.speaking, rms: prev.rms)
                   : sp;
             }));
+        }
+      case 'mic_state':
+        final ms = payload['mic_state'];
+        if (ms is ClassMicState) {
+          final prevLevel = ms.micPublishing && !ms.micMuted ? rt.micState.micLevel : 0.0;
+          rt.micState = ms.copyWith(micLevel: prevLevel);
+          if (ms.micPublishing) {
+            if (_classMicPublishingAccountId != accountId) {
+              _classMicPublishingAccountId = accountId;
+              unawaited(_startNativeClassMic(accountId, muted: ms.micMuted));
+            } else {
+              unawaited(platform.setClassMicMuted(ms.micMuted));
+            }
+          } else if (_classMicPublishingAccountId == accountId) {
+            _classMicPublishingAccountId = '';
+            unawaited(platform.stopClassMicPublish());
+          }
+          if (payload['rights_just_granted'] == true && settings.notificationsEnabled) {
+            unawaited(platform.showNotification(
+              id: 6300 + accountId.hashCode.abs() % 50,
+              title: '🎙 دسترسی میکروفون فعال شد (${rt.config.label})',
+              body: 'میزبان اجازه صحبت داد؛ اکنون می‌توانید میکروفون خود را وصل کنید.',
+            ));
+          }
+          unawaited(_syncForegroundService());
         }
       case 'log':
         addLog(
@@ -1158,6 +1266,72 @@ class AppController extends ChangeNotifier {
       activeAccountOnly: activeOnly,
     ));
     settingsRepo.save(settings);
+    notifyListeners();
+  }
+
+  Future<void> _startNativeClassMic(String accountId, {bool muted = false}) async {
+    final res = await platform.startClassMicPublish(accountId: accountId, muted: muted);
+    if (!res.ok) {
+      _classMicPublishingAccountId = '';
+      final rt = runtimes[accountId];
+      addLog('error', res.error, accountLabel: rt?.config.label ?? '');
+      rt?.watcher?.disconnectMyMic();
+      notifyListeners();
+    }
+  }
+
+  bool toggleHandRaised([String? accountId]) {
+    final rt = accountId != null ? runtimes[accountId] : activeRuntime;
+    if (rt == null || !rt.isConnected || rt.watcher == null) return false;
+    final next = !rt.micState.handRaised;
+    return rt.watcher!.setHandRaised(next);
+  }
+
+  Future<String?> connectClassMic([String? accountId]) async {
+    final rt = accountId != null ? runtimes[accountId] : activeRuntime;
+    if (rt == null || !rt.isConnected || rt.watcher == null) {
+      return 'ابتدا به کلاس متصل شوید.';
+    }
+    if (!rt.micState.hasMicRights) {
+      return 'هنوز دسترسی میکروفون ندارید. ابتدا روی «اجازه صحبت» بزنید تا میزبان مجوز دهد.';
+    }
+    if (!permissions.microphoneGranted) {
+      final granted = await platform.requestMicrophone();
+      await refreshPermissionsAndVpn();
+      if (!granted && !permissions.microphoneGranted) {
+        return 'برای صحبت کردن، مجوز میکروفون اندروید لازم است.';
+      }
+    }
+    // Disconnect mic on any other account first (single hardware microphone)
+    for (final other in runtimes.values) {
+      if (other.config.id != rt.config.id && other.micState.micConnected) {
+        other.watcher?.disconnectMyMic();
+      }
+    }
+    return rt.watcher!.connectMyMic();
+  }
+
+  bool toggleClassMicMute([String? accountId]) {
+    final rt = accountId != null ? runtimes[accountId] : activeRuntime;
+    if (rt == null || !rt.isConnected || rt.watcher == null) return false;
+    if (!rt.micState.micConnected) return false;
+    final nextMuted = !rt.micState.micMuted;
+    final ok = rt.watcher!.setMyMicMuted(nextMuted);
+    if (ok) {
+      unawaited(platform.setClassMicMuted(nextMuted));
+    }
+    return ok;
+  }
+
+  Future<void> disconnectClassMic([String? accountId]) async {
+    final rt = accountId != null ? runtimes[accountId] : activeRuntime;
+    if (rt == null) return;
+    rt.watcher?.disconnectMyMic();
+    if (_classMicPublishingAccountId == rt.config.id) {
+      _classMicPublishingAccountId = '';
+      await platform.stopClassMicPublish();
+    }
+    await _syncForegroundService();
     notifyListeners();
   }
 
@@ -2358,7 +2532,9 @@ class AppController extends ChangeNotifier {
   void dispose() {
     _tickTimer?.cancel();
     _micSub?.cancel();
+    _classMicSub?.cancel();
     _nativeEventSub?.cancel();
+    unawaited(platform.stopClassMicPublish());
     for (final rt in runtimes.values) {
       rt.watcher?.stop();
     }

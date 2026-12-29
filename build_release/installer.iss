@@ -1,7 +1,7 @@
-﻿; Inno Setup 6 Script — ما که حاضریم v0.1.2
+﻿; Inno Setup 6 Script — ما که حاضریم v0.1.3
 #define MyAppName "ما که حاضریم"
 #define MyAppEnName "MaKeHazerim"
-#define MyAppVersion "0.1.2"
+#define MyAppVersion "0.1.3"
 #define MyAppPublisher "MaKeHazerim"
 #define MyAppExeName "MaKeHazerim.exe"
 
@@ -16,8 +16,8 @@ DefaultGroupName={#MyAppName}
 AllowNoIcons=yes
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
-OutputDir=..\release\v0.1.2
-OutputBaseFilename=MaKeHazerim-Setup-0.1.2
+OutputDir=..\release\v0.1.3
+OutputBaseFilename=MaKeHazerim-Setup-0.1.3
 SetupIconFile=..\assets\app_icon.ico
 UninstallDisplayIcon={app}\{#MyAppExeName}
 UninstallDisplayName={#MyAppName} {#MyAppVersion}
@@ -36,7 +36,7 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
 
 [Files]
-Source: "..\release\v0.1.2\MaKeHazerim\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "..\release\v0.1.3\MaKeHazerim\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
 Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\{#MyAppExeName}"

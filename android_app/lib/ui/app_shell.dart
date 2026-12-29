@@ -160,7 +160,7 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
               controller: c,
               palette: p,
               onOpenGeminiQuick: () => _openGeminiMiniSheet(p),
-              onOpenConnection: () => c.selectTab(1),
+              onOpenConnection: () => c.openConnectionTab(subTab: 1),
               onOpenClassMedia: () => c.selectTab(7),
             ),
           1 => ConnectionScreen(
@@ -340,6 +340,32 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
       leading: Padding(
         padding: const EdgeInsets.symmetric(vertical: 10),
         child: BrandLogoBadge(palette: p, size: 40),
+      ),
+      trailing: Expanded(
+        child: Align(
+          alignment: Alignment.bottomCenter,
+          child: Padding(
+            padding: const EdgeInsets.only(bottom: 10),
+            child: InkWell(
+              borderRadius: BorderRadius.circular(8),
+              onTap: () {
+                HapticFeedback.selectionClick();
+                c.platform.openUrl(developerSiteUrl);
+              },
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
+                child: Text(
+                  developerSiteDisplay,
+                  style: TextStyle(
+                    color: p.textMuted,
+                    fontSize: 9.5,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
       ),
       destinations: const [
         NavigationRailDestination(icon: Icon(Icons.chat_bubble_rounded), label: Text('چت')),

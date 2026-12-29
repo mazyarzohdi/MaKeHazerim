@@ -1124,7 +1124,7 @@ class AdobeConnectChatWatcher:
         debug: bool = False,
         auto_reconnect: bool = True,
         on_event: Optional[Callable[[str, Dict[str, Any]], None]] = None,
-        auto_repeat: bool = False,
+        auto_repeat: bool = True,
         repeat_count: int = 3,
         repeat_window: float = 60.0,
         repeat_cooldown: float = 120.0,
@@ -1171,7 +1171,25 @@ class AdobeConnectChatWatcher:
         self._base_url: str = f"https://{self.host}{self.path}"
 
         self.my_user_id: Optional[str] = None
+        self.my_room_user_id: str = ""
         self.my_user_name: str = ""
+        self.my_role: str = "viewer"
+        self.my_enhanced_rights: Dict[str, Any] = {}
+        self.my_user_status: int = 0
+        self.hand_raised: bool = False
+        self.voip_enabled_for_participants: bool = False
+        self.has_mic_rights: bool = False
+        self.my_mic_connecting: bool = False
+        self.my_mic_connected: bool = False
+        self.my_mic_publishing: bool = False
+        self.my_mic_muted: bool = False
+        self._my_voip_stream_id: str = ""
+        self._my_voip_user_obj: Dict[str, Any] = {}
+        self._my_pub_ns_id: str = ""
+        self._my_pub_stream_name: str = ""
+        self._my_pub_ready: bool = False
+        self._last_vad_emit_mono: float = 0.0
+        self._last_vad_speaking: bool = False
         self.room_title: str = ""
         self.seen_keys: Set[Tuple[str, str, str, str]] = set()
         self.chat_pods: Dict[str, str] = {}  # pod_id -> pod_name
@@ -1223,6 +1241,285 @@ class AdobeConnectChatWatcher:
     def _ws_send(self, ws: websocket.WebSocket, data: str) -> None:
         with self._ws_send_lock:
             ws.send(data)
+
+    def _ws_send_binary(self, ws: websocket.WebSocket, data: bytes) -> None:
+        with self._ws_send_lock:
+            ws.send(data, opcode=websocket.ABNF.OPCODE_BINARY)
+
+    def _room_uid_arg(self) -> Any:
+        uid = _norm_id(self.my_room_user_id)
+        if uid.isdigit():
+            return int(uid)
+        return uid
+
+    def _is_self_uid(self, uid: str) -> bool:
+        u = _norm_id(uid)
+        if not u:
+            return False
+        if self.my_room_user_id and u == _norm_id(self.my_room_user_id):
+            return True
+        if self.my_user_id and u == _norm_id(self.my_user_id):
+            return True
+        return False
+
+    def get_mic_state(self) -> Dict[str, Any]:
+        return {
+            "room_user_id": self.my_room_user_id,
+            "role": self.my_role,
+            "hand_raised": self.hand_raised,
+            "voip_for_participants": self.voip_enabled_for_participants,
+            "has_mic_rights": self.has_mic_rights,
+            "mic_connecting": self.my_mic_connecting,
+            "mic_connected": self.my_mic_connected,
+            "mic_publishing": self.my_mic_publishing,
+            "mic_muted": self.my_mic_muted,
+        }
+
+    def _emit_mic_state(self, event_name: str = "mic_state", extra: Optional[Dict[str, Any]] = None) -> None:
+        payload = self.get_mic_state()
+        if extra:
+            payload.update(extra)
+        self._emit(event_name, payload)
+
+    def _recompute_mic_rights(self, ws: Optional[websocket.WebSocket] = None, announce: bool = True) -> None:
+        prev = self.has_mic_rights
+        role_ok = self.my_role in ("owner", "presenter")
+        enhanced_ok = bool(self.my_enhanced_rights.get("FtVoice"))
+        self.has_mic_rights = bool(role_ok or self.voip_enabled_for_participants or enhanced_ok)
+        if self.has_mic_rights != prev:
+            if self.has_mic_rights and announce:
+                self._emit("log", {"level": "info", "text": "🎙 میزبان دسترسی میکروفون را برای شما فعال کرد!"})
+                self._emit_mic_state("mic_state", {"rights_just_granted": True})
+            elif not self.has_mic_rights:
+                if self.my_mic_connected or self.my_mic_connecting:
+                    self._stop_my_publish_stream(ws)
+                    self.my_mic_connecting = False
+                    self.my_mic_connected = False
+                    self.my_mic_publishing = False
+                if announce:
+                    self._emit("log", {"level": "warn", "text": "🔇 دسترسی میکروفون شما توسط میزبان بسته شد."})
+                self._emit_mic_state("mic_state", {"rights_just_revoked": True})
+        else:
+            self._emit_mic_state("mic_state")
+
+    def set_hand_raised(self, raised: bool) -> bool:
+        """Raise or lower hand in Adobe Connect to request speaking permission from host."""
+        ws = self._active_ws
+        if ws is None or not self._logged_in or not self.my_room_user_id:
+            return False
+        uid_arg = self._room_uid_arg()
+        flag = bool(raised)
+        full_name = self.my_user_name or self._user_names.get(self.my_room_user_id, "") or "دانشجو"
+        new_status = ((self.my_user_status // 10) * 10 + 1) if flag else ((self.my_user_status // 10) * 10)
+        try:
+            if self.my_role == "viewer":
+                self._ws_send(ws, json.dumps({
+                    "type": "NCFunc",
+                    "method": "call",
+                    "method-name": "userMgrCall",
+                    "params": ["raiseHandQueueRequest", [uid_arg, flag, full_name]],
+                }))
+            self._ws_send(ws, json.dumps({
+                "type": "NCFunc",
+                "method": "call",
+                "method-name": "userMgrCall",
+                "params": ["createRaiseHandToast", [uid_arg, self.my_role, flag]],
+            }))
+            self._ws_send(ws, json.dumps({
+                "type": "NCFunc",
+                "method": "call",
+                "method-name": "userMgrCall",
+                "params": ["setUserStatusAt", [uid_arg, new_status]],
+            }))
+            self.my_user_status = new_status
+            self.hand_raised = flag
+            self._emit("log", {
+                "level": "info",
+                "text": "✋ درخواست اجازه صحبت (دست بالا) برای میزبان ارسال شد." if flag else "دست پایین آورده شد.",
+            })
+            self._emit_mic_state("mic_state")
+            return True
+        except Exception as exc:
+            self._emit("log", {"level": "error", "text": f"خطا در ارسال درخواست اجازه صحبت: {exc}"})
+            return False
+
+    def connect_my_mic(self) -> Optional[str]:
+        """Connect our microphone to Adobe Connect VoIP (requires host mic rights)."""
+        ws = self._active_ws
+        if ws is None or not self._logged_in or not self.my_room_user_id:
+            return "ابتدا باید به کلاس متصل باشید."
+        if not self.has_mic_rights:
+            return "هنوز دسترسی میکروفون ندارید. ابتدا روی «اجازه صحبت» بزنید تا میزبان مجوز دهد."
+        if self.my_mic_connected or self.my_mic_connecting:
+            return None
+        uid_arg = self._room_uid_arg()
+        full_name = self.my_user_name or self._user_names.get(self.my_room_user_id, "") or "دانشجو"
+        voip_desc = {
+            "userName": full_name,
+            "isMuted": False,
+            "isSpeaking": False,
+            "activityLevel": 0,
+        }
+        try:
+            self.my_mic_connecting = True
+            self.my_mic_muted = False
+            self._ws_send(ws, json.dumps({
+                "type": "NCFunc",
+                "method": "call",
+                "method-name": "voipCall",
+                "params": ["addVoipUser", [uid_arg, voip_desc, True]],
+            }))
+            self._emit("log", {"level": "info", "text": "🎤 در حال اتصال میکروفون به اتاق کلاس..."})
+            self._emit_mic_state("mic_state")
+            return None
+        except Exception as exc:
+            self.my_mic_connecting = False
+            self._emit_mic_state("mic_state")
+            return f"خطا در اتصال میکروفون: {exc}"
+
+    def set_my_mic_muted(self, muted: bool) -> bool:
+        """Mute or unmute our active Adobe Connect microphone without disconnecting."""
+        ws = self._active_ws
+        if ws is None or not self._logged_in or not self.my_room_user_id:
+            return False
+        if not (self.my_mic_connected or self.my_mic_connecting):
+            return False
+        flag = bool(muted)
+        self.my_mic_muted = flag
+        uid_arg = self._room_uid_arg()
+        voip_obj = dict(self._my_voip_user_obj or {})
+        voip_obj.setdefault("userName", self.my_user_name or "دانشجو")
+        voip_obj["isMuted"] = flag
+        if flag:
+            voip_obj["isSpeaking"] = False
+            voip_obj["activityLevel"] = 0
+        self._my_voip_user_obj = voip_obj
+        try:
+            self._ws_send(ws, json.dumps({
+                "type": "NCFunc",
+                "method": "call",
+                "method-name": "voipCall",
+                "params": ["updateVoipUser", [uid_arg, voip_obj]],
+            }))
+            self._emit("log", {
+                "level": "info",
+                "text": "🔇 میکروفون شما بی‌صدا شد." if flag else "🎙 میکروفون شما وصل شد (در حال صحبت).",
+            })
+            self._emit_mic_state("mic_state")
+            return True
+        except Exception as exc:
+            self._emit("log", {"level": "error", "text": f"خطا در تغییر وضعیت میکروفون: {exc}"})
+            return False
+
+    def disconnect_my_mic(self) -> bool:
+        """Disconnect our microphone from Adobe Connect VoIP and stop publishing."""
+        ws = self._active_ws
+        self._stop_my_publish_stream(ws)
+        was_active = self.my_mic_connected or self.my_mic_connecting
+        self.my_mic_connecting = False
+        self.my_mic_connected = False
+        self.my_mic_publishing = False
+        self.my_mic_muted = False
+        self._my_voip_stream_id = ""
+        self._my_voip_user_obj = {}
+        if ws is not None and self._logged_in and self.my_room_user_id and was_active:
+            try:
+                self._ws_send(ws, json.dumps({
+                    "type": "NCFunc",
+                    "method": "call",
+                    "method-name": "voipCall",
+                    "params": ["removeVoipUser", [self._room_uid_arg()]],
+                }))
+            except Exception:
+                pass
+        if was_active:
+            self._emit("log", {"level": "info", "text": "🎤 اتصال میکروفون قطع شد."})
+        self._emit_mic_state("mic_state")
+        return True
+
+    def _stop_my_publish_stream(self, ws: Optional[websocket.WebSocket]) -> None:
+        ns_id = self._my_pub_ns_id
+        self._my_pub_ns_id = ""
+        self._my_pub_stream_name = ""
+        self._my_pub_ready = False
+        self.my_mic_publishing = False
+        if ns_id and ws is not None:
+            try:
+                self._ws_send(ws, json.dumps({"type": "NSFunc", "method": "stop", "nsId": ns_id}))
+                self._ws_send(ws, json.dumps({"type": "NCFunc", "method": "destroyNetStream", "nsId": ns_id}))
+            except Exception:
+                pass
+
+    def _maybe_start_my_publish_stream(self, ws: websocket.WebSocket) -> None:
+        sid = _norm_id(self._my_voip_stream_id)
+        if not sid:
+            return
+        sdesc = self.stream_list.get(sid)
+        if not isinstance(sdesc, dict):
+            return
+        stream_name = str(sdesc.get("streamName") or "").strip()
+        if not stream_name:
+            return
+        if self._my_pub_ns_id and self._my_pub_stream_name == stream_name:
+            return
+        self._stop_my_publish_stream(ws)
+        ns_id = f"nsID_{self._next_ns_num}"
+        self._next_ns_num += 1
+        self._my_pub_ns_id = ns_id
+        self._my_pub_stream_name = stream_name
+        self._my_pub_ready = False
+        self._ws_send(ws, json.dumps({
+            "type": "NCFunc",
+            "method": "createNetStream",
+            "nsId": ns_id,
+            "mediaAvailable": True,
+            "streamName": stream_name,
+        }))
+
+    def send_mic_audio_flv_payload(self, flv_payload: bytes, rms: float = 0.0) -> bool:
+        """Wrap an encoded FLV audio tag (0x6A + Nellymoser) into Adobe Connect binary NS packet and send."""
+        ws = self._active_ws
+        ns_id = self._my_pub_ns_id
+        if (
+            ws is None
+            or not self._my_pub_ready
+            or not ns_id
+            or self.my_mic_muted
+            or not flv_payload
+        ):
+            return False
+        ns_bytes = ns_id.encode("utf-8")
+        ts_ms = int(time.time() * 1000) & 0xFFFFFFFF
+        pkt = struct.pack("!BII", NS_PKT_AUDIO, ts_ms, len(ns_bytes)) + ns_bytes + flv_payload
+        try:
+            self._ws_send_binary(ws, pkt)
+        except Exception:
+            return False
+
+        # Throttled VAD speaking status updates so host/classmates see our live mic wave
+        now = time.monotonic()
+        speaking = rms >= 0.04
+        if (speaking != self._last_vad_speaking and (now - self._last_vad_emit_mono) >= 0.35) or (
+            speaking and (now - self._last_vad_emit_mono) >= 1.2
+        ):
+            self._last_vad_emit_mono = now
+            self._last_vad_speaking = speaking
+            voip_obj = dict(self._my_voip_user_obj or {})
+            voip_obj.setdefault("userName", self.my_user_name or "دانشجو")
+            voip_obj["isMuted"] = False
+            voip_obj["isSpeaking"] = speaking
+            voip_obj["activityLevel"] = int(max(0, min(100, round(rms * 100))))
+            self._my_voip_user_obj = voip_obj
+            try:
+                self._ws_send(ws, json.dumps({
+                    "type": "NCFunc",
+                    "method": "call",
+                    "method-name": "voipCall",
+                    "params": ["updateVoipUser", [self._room_uid_arg(), voip_obj]],
+                }))
+            except Exception:
+                pass
+        return True
 
     def _pick_target_chat_pod(self, explicit_pod_id: Optional[str] = None) -> Optional[str]:
         if explicit_pod_id and str(explicit_pod_id) in self.chat_pods:
@@ -1555,7 +1852,22 @@ class AdobeConnectChatWatcher:
                     except Exception:
                         pass
             self._active_audio_streams.clear()
+        self._stop_my_publish_stream(None)
+        self.my_room_user_id = ""
+        self.my_role = "viewer"
+        self.my_enhanced_rights = {}
+        self.my_user_status = 0
+        self.hand_raised = False
+        self.voip_enabled_for_participants = False
+        self.has_mic_rights = False
+        self.my_mic_connecting = False
+        self.my_mic_connected = False
+        self.my_mic_publishing = False
+        self.my_mic_muted = False
+        self._my_voip_stream_id = ""
+        self._my_voip_user_obj = {}
         self._emit("voice_speakers", {"speakers": []})
+        self._emit_mic_state("mic_state")
 
     def _emit_voip_roster(self) -> None:
         roster: List[Dict[str, Any]] = []
@@ -1563,7 +1875,7 @@ class AdobeConnectChatWatcher:
         for uid, info in list(self.voip_users.items()):
             if not isinstance(info, dict):
                 continue
-            if self.my_user_id and str(uid) == str(self.my_user_id):
+            if self._is_self_uid(str(uid)):
                 continue
             seen_uids.add(str(uid))
             name = str(info.get("userName") or self._user_names.get(str(uid)) or f"کاربر {uid}").strip()
@@ -1640,7 +1952,7 @@ class AdobeConnectChatWatcher:
             return
         stream_type = str(sdesc.get("streamType") or "").strip()
         pub_uid = _norm_id(uid) or _norm_id(sdesc.get("streamPublisherID"))
-        if self.my_user_id and pub_uid and pub_uid == _norm_id(self.my_user_id):
+        if pub_uid and self._is_self_uid(pub_uid):
             return
         if "screenshare" in stream_name.lower() or stream_type.lower() == "screenshare":
             return
@@ -1961,6 +2273,26 @@ class AdobeConnectChatWatcher:
         ns_id = str(obj.get("nsId") or "")
         status = obj.get("status") or {}
         if status.get("code") != "Success" or status.get("description") != "StreamCreated":
+            return
+
+        # 0. Check our own outbound VoIP microphone publish stream
+        if self._my_pub_ns_id and ns_id == self._my_pub_ns_id and not self._my_pub_ready:
+            self._my_pub_ready = True
+            self.my_mic_connecting = False
+            self.my_mic_connected = True
+            self.my_mic_publishing = True
+            try:
+                self._ws_send(ws, json.dumps({
+                    "type": "NSFunc",
+                    "method": "publish",
+                    "nsId": ns_id,
+                    "streamName": self._my_pub_stream_name,
+                }))
+                self._emit("log", {"level": "info", "text": "🎙 میکروفون متصل شد — آماده صحبت هستید!"})
+                self._emit_mic_state("mic_state")
+            except Exception as exc:
+                self.disconnect_my_mic()
+                self._emit("log", {"level": "error", "text": f"خطا در انتشار صدای میکروفون: {exc}"})
             return
 
         # 1. Check live screen share video stream (explicitly enable video, disable audio)
@@ -2949,6 +3281,9 @@ class AdobeConnectChatWatcher:
                             if lcmd == "accepted":
                                 logged_in = True
                                 self._logged_in = True
+                                room_uid = _norm_id(arg0.get("userID"))
+                                if room_uid:
+                                    self.my_room_user_id = room_uid
                                 if self.on_event:
                                     self._emit("status", {"state": "connected", "text": "متصل — در حال دریافت چت و تصاویر"})
                                     self._emit("log", {"level": "info", "text": "لاگین تایید شد. در حال پیدا کردن پادهای چت و اشتراک‌گذاری..."})
@@ -2966,6 +3301,18 @@ class AdobeConnectChatWatcher:
                                     "soName": "presenters/all/gShell_users",
                                     "persistence": False,
                                 }))
+                                self._ws_send(ws, json.dumps({
+                                    "type": "NCFunc",
+                                    "method": "createAndConnectSharedObject",
+                                    "soName": "presenters/all/gShell_advancedUserDescs",
+                                    "persistence": False,
+                                }))
+                                self._ws_send(ws, json.dumps({
+                                    "type": "NCFunc",
+                                    "method": "createAndConnectSharedObject",
+                                    "soName": "public/all/voipParams",
+                                    "persistence": False,
+                                }))
                                 if self.receive_shared_media:
                                     if not HAS_SHARE_MEDIA:
                                         self._emit("log", {
@@ -2978,20 +3325,19 @@ class AdobeConnectChatWatcher:
                                         "soName": "presenters/all/ContentDb_so",
                                         "persistence": True,
                                     }))
-                                if self.receive_shared_media or self.receive_voice:
-                                    self._ws_send(ws, json.dumps({
-                                        "type": "NCFunc",
-                                        "method": "createAndConnectSharedObject",
-                                        "soName": "public/all/streamList",
-                                        "persistence": False,
-                                    }))
+                                self._ws_send(ws, json.dumps({
+                                    "type": "NCFunc",
+                                    "method": "createAndConnectSharedObject",
+                                    "soName": "public/all/streamList",
+                                    "persistence": False,
+                                }))
+                                self._ws_send(ws, json.dumps({
+                                    "type": "NCFunc",
+                                    "method": "createAndConnectSharedObject",
+                                    "soName": "public/all/voipUsers",
+                                    "persistence": False,
+                                }))
                                 if self.receive_voice:
-                                    self._ws_send(ws, json.dumps({
-                                        "type": "NCFunc",
-                                        "method": "createAndConnectSharedObject",
-                                        "soName": "public/all/voipUsers",
-                                        "persistence": False,
-                                    }))
                                     self._ws_send(ws, json.dumps({
                                         "type": "NCFunc",
                                         "method": "createAndConnectSharedObject",
@@ -3075,11 +3421,12 @@ class AdobeConnectChatWatcher:
 
                     elif so_name == "presenters/all/gShell_users" and so_method == "onSync":
                         changed = False
+                        my_rights_touched = False
                         for item in change_list:
                             if not isinstance(item, dict):
                                 continue
                             slot, code, val = extract_so_item_value(item)
-                            uid = str(slot or item.get("name") or "").strip()
+                            uid = _norm_id(slot or item.get("name"))
                             if code == "clear":
                                 self._online_users.clear()
                                 self._user_names.clear()
@@ -3094,9 +3441,50 @@ class AdobeConnectChatWatcher:
                                     uname = str(val.get("fullName") or val.get("name") or "").strip()
                                     if uname:
                                         self._user_names[uid] = uname
+                                    if self.my_room_user_id and uid == _norm_id(self.my_room_user_id):
+                                        if uname and not self.my_user_name:
+                                            self.my_user_name = uname
+                                        role = str(val.get("role") or self.my_role).strip().lower()
+                                        if role:
+                                            self.my_role = role
+                                        er = val.get("enhancedRights")
+                                        self.my_enhanced_rights = dict(er) if isinstance(er, dict) else {}
+                                        my_rights_touched = True
                                 changed = True
                         if changed and self.on_event:
                             self._emit("user_count", {"count": len(self._online_users)})
+                        if my_rights_touched:
+                            self._recompute_mic_rights(ws, announce=True)
+
+                    elif so_name == "presenters/all/gShell_advancedUserDescs" and so_method == "onSync":
+                        for item in change_list:
+                            if not isinstance(item, dict):
+                                continue
+                            slot, code, val = extract_so_item_value(item)
+                            uid = _norm_id(slot or item.get("name"))
+                            if self.my_room_user_id and uid == _norm_id(self.my_room_user_id) and isinstance(val, dict):
+                                raw_st = val.get("status")
+                                try:
+                                    st_int = int(float(raw_st)) if raw_st is not None else 0
+                                except (TypeError, ValueError):
+                                    st_int = 0
+                                self.my_user_status = st_int
+                                new_hand = (st_int % 10) == 1
+                                if new_hand != self.hand_raised:
+                                    self.hand_raised = new_hand
+                                    self._emit_mic_state("mic_state")
+
+                    elif so_name == "public/all/voipParams" and so_method == "onSync":
+                        touched = False
+                        for item in change_list:
+                            if not isinstance(item, dict):
+                                continue
+                            slot, code, val = extract_so_item_value(item)
+                            if slot == "isVoipEnabledForParticipants":
+                                self.voip_enabled_for_participants = False if code in ("delete", "clear") else bool(val)
+                                touched = True
+                        if touched:
+                            self._recompute_mic_rights(ws, announce=True)
 
                     elif so_name == "presenters/all/ContentDb_so" and so_method == "onSync":
                         updated_ct_ids: Set[str] = set()
@@ -3151,6 +3539,8 @@ class AdobeConnectChatWatcher:
                                 self._sync_fallback_screen_streams(ws)
                             if self.receive_voice:
                                 self._sync_all_voice_streams(ws)
+                            if self._my_voip_stream_id and self._my_voip_stream_id in updated_streams:
+                                self._maybe_start_my_publish_stream(ws)
 
                     elif so_name == "public/all/voipUsers" and so_method == "onSync":
                         for item in change_list:
@@ -3162,15 +3552,47 @@ class AdobeConnectChatWatcher:
                                 self.voip_users.clear()
                                 for sid in list(self._stream_audio_ns.keys()):
                                     self._stop_audio_stream(ws, sid)
+                                if self.my_mic_connected or self.my_mic_connecting:
+                                    self._stop_my_publish_stream(ws)
+                                    self.my_mic_connecting = False
+                                    self.my_mic_connected = False
+                                    self._my_voip_stream_id = ""
+                                    self._emit_mic_state("mic_state")
                             elif slot_norm and code == "delete":
                                 self.voip_users.pop(slot_norm, None)
-                                self._stop_audio_stream_for_uid(ws, slot_norm)
+                                if self._is_self_uid(slot_norm):
+                                    self._stop_my_publish_stream(ws)
+                                    self.my_mic_connecting = False
+                                    self.my_mic_connected = False
+                                    self.my_mic_muted = False
+                                    self._my_voip_stream_id = ""
+                                    self._my_voip_user_obj = {}
+                                    self._emit_mic_state("mic_state")
+                                else:
+                                    self._stop_audio_stream_for_uid(ws, slot_norm)
                             elif slot_norm and isinstance(val, dict):
                                 self.voip_users[slot_norm] = val
                                 sid = _norm_id(val.get("streamId"))
-                                uname = str(val.get("userName") or self._user_names.get(slot_norm) or "").strip()
-                                if sid and self.receive_voice:
-                                    self._ensure_audio_stream(ws, sid, uid=slot_norm, user_name=uname)
+                                if self._is_self_uid(slot_norm):
+                                    prev_muted = self.my_mic_muted
+                                    self._my_voip_user_obj = dict(val)
+                                    self._my_voip_stream_id = sid
+                                    self.my_mic_connected = True
+                                    self.my_mic_connecting = False
+                                    remote_muted = bool(val.get("isMuted", False))
+                                    if remote_muted != prev_muted:
+                                        self.my_mic_muted = remote_muted
+                                        self._emit("log", {
+                                            "level": "warn" if remote_muted else "info",
+                                            "text": "🔇 میکروفون شما توسط میزبان بی‌صدا شد." if remote_muted else "🎙 میکروفون شما فعال شد.",
+                                        })
+                                    if sid:
+                                        self._maybe_start_my_publish_stream(ws)
+                                    self._emit_mic_state("mic_state")
+                                else:
+                                    uname = str(val.get("userName") or self._user_names.get(slot_norm) or "").strip()
+                                    if sid and self.receive_voice:
+                                        self._ensure_audio_stream(ws, sid, uid=slot_norm, user_name=uname)
                         self._emit_voip_roster()
 
                     elif so_name == "presenters/all/unifiedVoice" and so_method == "onSync":

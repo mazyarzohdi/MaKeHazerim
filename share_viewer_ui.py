@@ -1421,6 +1421,18 @@ class ShareViewerTabWidget(QWidget):
             f"padding: 0px 10px; font-size: 11px; font-weight: 700; color: {fg};"
         )
 
+    def set_ui_style(self, style: str) -> None:
+        """Apply cinema-clean stage styling in Minimalism mode."""
+        is_min = str(style).strip().lower() == "minimal"
+        t = self._t()
+        if is_min:
+            is_dark = str(t.get("bg_base", "#0C0E13")).lower().startswith("#0")
+            stage_bg = "#080A0E" if is_dark else "#F1F5F9"
+            self.canvas.setStyleSheet(f"background-color: {stage_bg}; border-radius: 10px;")
+        else:
+            self.canvas.setStyleSheet("")
+        self.apply_theme()
+
     def apply_theme(self) -> None:
         t = self._t()
         self._btn_refresh.setIcon(self._icon("refresh", t["text_sec"], 14))

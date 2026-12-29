@@ -43,7 +43,7 @@ class ExamRunnerController extends ChangeNotifier {
   bool isLoadingRules = false;
   bool isStarting = false;
   bool isSubmitting = false;
-  String listStatusText = 'برای مشاهده آزمون‌های دروس خود، روی «دریافت آزمون‌ها» بزنید.';
+  String listStatusText = 'برای مشاهده آزمون‌های دروس خود، روی «بروزرسانی آزمون‌ها» بزنید.';
   String rulesErrorText = '';
   String saveStatusText = 'آماده پاسخ‌دهی';
   String finishResultMessage = '';
@@ -93,7 +93,7 @@ class ExamRunnerController extends ChangeNotifier {
       final list = quizzes;
       listStatusText = list.isNotEmpty
           ? '✓ ${toPersianDigits(list.length)} آزمون برای «$activeAccountLabel» بارگذاری شده است.'
-          : 'برای مشاهده آزمون‌های حساب «$activeAccountLabel»، روی «دریافت آزمون‌ها» بزنید.';
+          : 'برای مشاهده آزمون‌های حساب «$activeAccountLabel»، روی «بروزرسانی آزمون‌ها» بزنید.';
     }
     notifyListeners();
   }

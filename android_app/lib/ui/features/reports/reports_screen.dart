@@ -268,6 +268,12 @@ class _ReportsScreenState extends State<ReportsScreen> {
                     }),
                   ),
                 ),
+              const SizedBox(height: 16),
+              DeveloperSiteFooter(
+                palette: p,
+                compact: true,
+                onTap: () => c.platform.openUrl(developerSiteUrl),
+              ),
             ],
           ),
         ),

@@ -33,6 +33,7 @@ class MainActivity : FlutterActivity() {
     companion object {
         private const val METHOD_CHANNEL = "ir.makehazerim.app/platform"
         private const val MIC_EVENT_CHANNEL = "ir.makehazerim.app/mic_stream"
+        private const val CLASS_MIC_EVENT_CHANNEL = "ir.makehazerim.app/class_mic_stream"
         private const val NATIVE_EVENT_CHANNEL = "ir.makehazerim.app/native_events"
         private const val REQ_CODE_NOTIF = 9101
         private const val REQ_CODE_MIC = 9102
@@ -56,9 +57,11 @@ class MainActivity : FlutterActivity() {
     private lateinit var directBypassProxy: DirectBypassProxy
     private lateinit var audioBridge: AudioBridge
     private lateinit var classMediaBridge: ClassMediaBridge
+    private lateinit var classMicPublisher: ClassMicPublisher
     private val mediaPdfExecutor = Executors.newSingleThreadExecutor()
     private val mediaStreamExecutor = Executors.newSingleThreadExecutor()
     private var micEventSink: EventChannel.EventSink? = null
+    private var classMicEventSink: EventChannel.EventSink? = null
     private var pendingPermResult: MethodChannel.Result? = null
     private var pendingPermCode: Int = 0
 
@@ -82,6 +85,30 @@ class MainActivity : FlutterActivity() {
                 )
             )
         }
+        classMicPublisher = ClassMicPublisher { accountId, flvPayload, rms ->
+            try {
+                classMicEventSink?.success(
+                    mapOf(
+                        "accountId" to accountId,
+                        "flvPayload" to flvPayload,
+                        "rms" to rms
+                    )
+                )
+            } catch (_: Throwable) {
+            }
+        }
+
+        EventChannel(flutterEngine.dartExecutor.binaryMessenger, CLASS_MIC_EVENT_CHANNEL).setStreamHandler(
+            object : EventChannel.StreamHandler {
+                override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
+                    classMicEventSink = events
+                }
+
+                override fun onCancel(arguments: Any?) {
+                    classMicEventSink = null
+                }
+            }
+        )
 
         EventChannel(flutterEngine.dartExecutor.binaryMessenger, MIC_EVENT_CHANNEL).setStreamHandler(
             object : EventChannel.StreamHandler {
@@ -415,6 +442,23 @@ class MainActivity : FlutterActivity() {
                 result.success(true)
             }
 
+            "startClassMicPublish" -> {
+                val accountId = call.argument<String>("accountId") ?: ""
+                val muted = call.argument<Boolean>("muted") ?: false
+                result.success(classMicPublisher.start(accountId, muted))
+            }
+
+            "setClassMicMuted" -> {
+                val muted = call.argument<Boolean>("muted") ?: false
+                classMicPublisher.setMuted(muted)
+                result.success(true)
+            }
+
+            "stopClassMicPublish" -> {
+                classMicPublisher.stop()
+                result.success(true)
+            }
+
             "feedClassVideoPacket" -> {
                 val streamKey = call.argument<String>("streamKey") ?: ""
                 val payload = call.argument<ByteArray>("payload") ?: ByteArray(0)
@@ -676,6 +720,9 @@ class MainActivity : FlutterActivity() {
             directBypassProxy.dispose()
         }
         audioBridge.dispose()
+        if (::classMicPublisher.isInitialized) {
+            classMicPublisher.stop()
+        }
         if (::classMediaBridge.isInitialized) {
             classMediaBridge.dispose()
         }
