@@ -160,6 +160,7 @@ class ChatMessage {
     required this.isHistory,
     required this.isMe,
     this.isAutoBot = false,
+    this.isSessionDivider = false,
   });
 
   final String id;
@@ -175,6 +176,41 @@ class ChatMessage {
   final bool isHistory;
   final bool isMe;
   final bool isAutoBot;
+  final bool isSessionDivider;
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'pod_id': podId,
+        'pod_name': podName,
+        'when_str': whenStr,
+        'sender': sender,
+        'from_pid': fromPid,
+        'recipient': recipient,
+        'type': type,
+        'label': label,
+        'text': text,
+        'is_history': true,
+        'is_me': isMe,
+        'is_auto_bot': isAutoBot,
+        'is_session_divider': isSessionDivider,
+      };
+
+  factory ChatMessage.fromJson(Map<String, dynamic> d) => ChatMessage(
+        id: (d['id'] ?? '').toString(),
+        podId: (d['pod_id'] ?? '').toString(),
+        podName: (d['pod_name'] ?? '').toString(),
+        whenStr: (d['when_str'] ?? '').toString(),
+        sender: (d['sender'] ?? 'ناشناس').toString(),
+        fromPid: (d['from_pid'] ?? '').toString(),
+        recipient: (d['recipient'] ?? '').toString(),
+        type: (d['type'] as num?)?.toInt() ?? 0,
+        label: (d['label'] ?? 'پیام').toString(),
+        text: (d['text'] ?? '').toString(),
+        isHistory: d['is_history'] != false,
+        isMe: d['is_me'] == true,
+        isAutoBot: d['is_auto_bot'] == true,
+        isSessionDivider: d['is_session_divider'] == true,
+      );
 }
 
 // ---------------------------------------------------------------------------
@@ -686,12 +722,13 @@ class AccountConfig {
 class AppSettings {
   AppSettings({
     this.isDark = true,
-    this.accentTheme = 'yellow', // Default golden yellow matching desktop v0.1.1
+    this.accentTheme = 'yellow', // Default golden yellow matching desktop
     this.fontScale = 1.0,
     this.notificationsEnabled = true,
     this.soundAlert = true,
-    this.historyCount = 10,
+    this.historyCount = 200,
     this.autoReconnect = true,
+    this.bypassVpnForClasses = true,
     this.receiveScreenShare = true,
     this.voiceEnabled = true,
     this.voiceVolume = 1.0,
@@ -702,6 +739,7 @@ class AppSettings {
     this.geminiRequireVpn = true,
     this.geminiProxyUrl = '',
     this.activeAccountId = 'acc_1',
+    this.settingsSchemaV = 3,
     List<AccountConfig>? accounts,
   }) : accounts = (accounts != null && accounts.isNotEmpty)
             ? accounts
@@ -714,6 +752,7 @@ class AppSettings {
   bool soundAlert;
   int historyCount;
   bool autoReconnect;
+  bool bypassVpnForClasses;
   bool receiveScreenShare;
   bool voiceEnabled;
   double voiceVolume;
@@ -724,9 +763,11 @@ class AppSettings {
   bool geminiRequireVpn;
   String geminiProxyUrl;
   String activeAccountId;
+  int settingsSchemaV;
   final List<AccountConfig> accounts;
 
   Map<String, dynamic> toJson() => {
+        'settings_schema_v': settingsSchemaV,
         'is_dark': isDark,
         'accent_theme': accentTheme,
         'font_scale': fontScale,
@@ -734,6 +775,7 @@ class AppSettings {
         'sound_alert': soundAlert,
         'history_count': historyCount,
         'auto_reconnect': autoReconnect,
+        'bypass_vpn_for_classes': bypassVpnForClasses,
         'receive_screen_share': receiveScreenShare,
         'voice_enabled': voiceEnabled,
         'voice_volume': voiceVolume,
@@ -752,14 +794,20 @@ class AppSettings {
         .whereType<Map>()
         .map((e) => AccountConfig.fromJson(Map<String, dynamic>.from(e)))
         .toList();
+    final prevSchema = (d['settings_schema_v'] as num?)?.toInt() ?? 1;
+    var hist = ((d['history_count'] as num?)?.toInt() ?? 200).clamp(0, 500);
+    if (prevSchema < 3 && hist == 10) {
+      hist = 200;
+    }
     return AppSettings(
       isDark: d['is_dark'] != false,
       accentTheme: (d['accent_theme'] ?? 'yellow').toString() == 'green' ? 'green' : 'yellow',
       fontScale: ((d['font_scale'] as num?)?.toDouble() ?? 1.0).clamp(0.85, 1.3),
       notificationsEnabled: d['notifications_enabled'] != false,
       soundAlert: d['sound_alert'] != false,
-      historyCount: ((d['history_count'] as num?)?.toInt() ?? 10).clamp(0, 100),
+      historyCount: hist,
       autoReconnect: d['auto_reconnect'] != false,
+      bypassVpnForClasses: d['bypass_vpn_for_classes'] != false,
       receiveScreenShare: d['receive_screen_share'] != false,
       voiceEnabled: d['voice_enabled'] != false,
       voiceVolume: ((d['voice_volume'] as num?)?.toDouble() ?? 1.0).clamp(0.0, 1.5),
@@ -770,6 +818,7 @@ class AppSettings {
       geminiRequireVpn: d['gemini_require_vpn'] != false,
       geminiProxyUrl: (d['gemini_proxy_url'] ?? '').toString(),
       activeAccountId: (d['active_account_id'] ?? (accs.isNotEmpty ? accs.first.id : 'acc_1')).toString(),
+      settingsSchemaV: 3,
       accounts: accs.isNotEmpty ? accs : <AccountConfig>[AccountConfig(id: 'acc_1', label: 'اکانت ۱')],
     );
   }
@@ -915,6 +964,8 @@ class SharedClassItem {
     this.pageCount = 0,
     this.codec = '',
     this.isLive = false,
+    this.seq = 0,
+    this.receivedAtMs = 0,
   });
 
   final String id;
@@ -933,6 +984,8 @@ class SharedClassItem {
   final int pageCount;
   final String codec;
   final bool isLive;
+  final int seq;
+  final int receivedAtMs;
 
   String get kindLabelFa => switch (kind) {
         'image' => 'تصویر',
@@ -953,6 +1006,8 @@ class SharedClassItem {
     int? pageNum,
     int? pageCount,
     bool? isLive,
+    int? seq,
+    int? receivedAtMs,
   }) =>
       SharedClassItem(
         id: id,
@@ -971,7 +1026,64 @@ class SharedClassItem {
         pageCount: pageCount ?? this.pageCount,
         codec: codec,
         isLive: isLive ?? this.isLive,
+        seq: seq ?? this.seq,
+        receivedAtMs: receivedAtMs ?? this.receivedAtMs,
       );
+}
+
+List<SharedClassItem> sortSharedClassItems(
+  List<SharedClassItem> items, {
+  String mode = 'smart',
+}) {
+  if (items.isEmpty) return const <SharedClassItem>[];
+  final indexed = <({int idx, SharedClassItem item})>[
+    for (var i = 0; i < items.length; i++) (idx: i, item: items[i]),
+  ];
+  if (mode == 'newest') {
+    indexed.sort((a, b) {
+      final sa = a.item.seq > 0 ? a.item.seq : a.idx;
+      final sb = b.item.seq > 0 ? b.item.seq : b.idx;
+      final c = sb.compareTo(sa);
+      return c != 0 ? c : b.idx.compareTo(a.idx);
+    });
+    return indexed.map((e) => e.item).toList();
+  }
+  if (mode == 'oldest') {
+    indexed.sort((a, b) {
+      final sa = a.item.seq > 0 ? a.item.seq : a.idx;
+      final sb = b.item.seq > 0 ? b.item.seq : b.idx;
+      final c = sa.compareTo(sb);
+      return c != 0 ? c : a.idx.compareTo(b.idx);
+    });
+    return indexed.map((e) => e.item).toList();
+  }
+
+  // 'smart': chronological arrival, keeping pages of the same PDF sorted ascending (1, 2, 3...)
+  final docFirstSeq = <String, int>{};
+  for (final e in indexed) {
+    final seq = e.item.seq > 0 ? e.item.seq : e.idx;
+    if (e.item.kind == 'pdf' && e.item.ctId.isNotEmpty) {
+      final dkey = '${e.item.podId}:${e.item.ctId}';
+      final cur = docFirstSeq[dkey];
+      if (cur == null || seq < cur) docFirstSeq[dkey] = seq;
+    }
+  }
+  indexed.sort((a, b) {
+    final sa = a.item.seq > 0 ? a.item.seq : a.idx;
+    final sb = b.item.seq > 0 ? b.item.seq : b.idx;
+    final ga = (a.item.kind == 'pdf' && a.item.ctId.isNotEmpty)
+        ? (docFirstSeq['${a.item.podId}:${a.item.ctId}'] ?? sa)
+        : sa;
+    final gb = (b.item.kind == 'pdf' && b.item.ctId.isNotEmpty)
+        ? (docFirstSeq['${b.item.podId}:${b.item.ctId}'] ?? sb)
+        : sb;
+    if (ga != gb) return ga.compareTo(gb);
+    final pa = a.item.kind == 'pdf' ? a.item.pageNum : 0;
+    final pb = b.item.kind == 'pdf' ? b.item.pageNum : 0;
+    if (pa != pb) return pa.compareTo(pb);
+    return sa.compareTo(sb);
+  });
+  return indexed.map((e) => e.item).toList();
 }
 
 class SharedMediaStatus {

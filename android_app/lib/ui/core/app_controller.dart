@@ -9,6 +9,7 @@ import '../../data/repositories/persistence_repositories.dart';
 import '../../data/services/adobe_connect_service.dart';
 import '../../data/services/android_platform_service.dart';
 import '../../data/services/gemini_live_service.dart';
+import '../../data/services/http_cookie_client.dart';
 import '../../data/services/quiz_api_service.dart';
 import '../../data/services/vadana_service.dart';
 import '../../domain/models/app_models.dart';
@@ -33,12 +34,16 @@ class AccountRuntime {
   final Map<String, String> chatPods = <String, String>{};
   final List<ChatMessage> messages = <ChatMessage>[];
   String? activeReportSessionId;
+  String historySessionId = '';
+  String lastEntryMode = 'manual';
   bool autoJoinedCurrent = false;
   String activeAutoCourseId = '';
   DateTime? activeAutoEndDt;
+  Map<String, dynamic> repeatLiveStatus = <String, dynamic>{};
 
   // Shared Class Media (PDF slides, images, whiteboards, live screen) & VoIP voice
   final List<SharedClassItem> sharedImages = <SharedClassItem>[];
+  int sharedSeq = 0;
   String activeSharedId = '';
   int unreadSharedCount = 0;
   SharedMediaStatus shareStatus = const SharedMediaStatus();
@@ -74,7 +79,15 @@ class AccountRuntime {
   bool isLoggingInVadana = false;
   bool isRefreshingCourses = false;
   String vadanaError = '';
+  bool isJoiningAuto = false;
   DateTime? lastAutoJoinAttempt;
+  DateTime? autoJoinNextRetryAt;
+  String autoJoinPhase = 'off'; // off|waiting|attempting|not_open|connected|failed
+  String autoJoinMessage = '';
+  int autoJoinAttempts = 0;
+  String autoNotifiedFailKey = '';
+  String autoNotifiedWaitKey = '';
+  String lastScheduledAlarmKey = '';
   ActiveOccurrence? currentOccurrence;
   ActiveOccurrence? nextOccurrence;
 
@@ -100,6 +113,7 @@ class AppController extends ChangeNotifier {
     settingsRepo = SettingsRepository(platform: this.platform);
     reportsRepo = ReportsRepository(platform: this.platform);
     quizHistoryRepo = QuizHistoryRepository(platform: this.platform);
+    chatHistoryRepo = ChatHistoryRepository(platform: this.platform);
     examController = ExamRunnerController(
       quizApi: quizApi,
       historyRepo: quizHistoryRepo,
@@ -119,6 +133,7 @@ class AppController extends ChangeNotifier {
   late final SettingsRepository settingsRepo;
   late final ReportsRepository reportsRepo;
   late final QuizHistoryRepository quizHistoryRepo;
+  late final ChatHistoryRepository chatHistoryRepo;
   final QuizApiService quizApi = QuizApiService();
   final IranClock iranClock = IranClock();
   VadamapService? vadamapService;
@@ -134,13 +149,18 @@ class AppController extends ChangeNotifier {
   // Automation sub-tab: 0=برنامه, 1=اکانت‌ها, 2=وادانا, 3=لاگ
   int automationSubTab = 0;
 
-  // Live chat UI filters
+  // Live chat UI filters & Gallery view state
   String chatFilter = 'all'; // all|public|private|presenters|hosts
   String chatSearchQuery = '';
+  String gallerySortMode = 'smart'; // smart|newest|oldest
+  bool followInstructor = true;
 
-  // Android permissions & VPN status
+  // Android permissions, VPN status & Direct Bypass probe
   AndroidPermissionsStatus permissions = const AndroidPermissionsStatus();
   NetworkVpnStatus vpnStatus = const NetworkVpnStatus();
+  bool bypassProbeBusy = false;
+  bool? bypassProbeOk;
+  String bypassProbeDetail = '';
 
   // Gemini Live UI state
   String geminiApiKey = '';
@@ -174,7 +194,18 @@ class AppController extends ChangeNotifier {
     settings = await settingsRepo.load();
     await reportsRepo.load();
     await quizHistoryRepo.load();
+    await chatHistoryRepo.load();
     geminiApiKey = await settingsRepo.readGeminiApiKey();
+
+    // Wire transparent Android VPN-bypass resolver for all university/class traffic
+    HttpCookieClient.directProxyResolver = () async {
+      if (!settings.bypassVpnForClasses) return null;
+      final cfg = await platform.getDirectBypassConfig();
+      if (cfg.vpnActive && cfg.ready && cfg.port > 0) {
+        return '${cfg.host}:${cfg.port}';
+      }
+      return null;
+    };
 
     final cacheFile = await settingsRepo.vadamapCacheFile();
     vadamapService = VadamapService(cacheFile: cacheFile);
@@ -183,6 +214,8 @@ class AppController extends ChangeNotifier {
     for (final acc in settings.accounts) {
       final rt = AccountRuntime(config: acc);
       rt.cachedPassword = await settingsRepo.readAccountPassword(acc.id);
+      rt.messages.addAll(chatHistoryRepo.getRecentMessagesForStartup(acc.id));
+      rt.autoJoinPhase = acc.automationEnabled ? 'waiting' : 'off';
       runtimes[acc.id] = rt;
     }
     if (!runtimes.containsKey(settings.activeAccountId)) {
@@ -194,6 +227,15 @@ class AppController extends ChangeNotifier {
     examController.addListener(notifyListeners);
 
     await refreshPermissionsAndVpn();
+
+    // Evaluate schedules & restore Foreground Service immediately on app startup!
+    final nowStartup = iranClock.nowIran();
+    for (final rt in runtimes.values) {
+      if (rt.config.cachedCourses.isNotEmpty) {
+        _evaluateAccountSchedule(rt, nowStartup);
+      }
+    }
+    await _syncForegroundService();
 
     await platform.configureClassVoice(
       muted: !settings.voiceEnabled,
@@ -272,6 +314,7 @@ class AppController extends ChangeNotifier {
     bool? soundAlert,
     int? historyCount,
     bool? autoReconnect,
+    bool? bypassVpnForClasses,
   }) {
     if (isDark != null) settings.isDark = isDark;
     if (accentTheme != null && (accentTheme == 'yellow' || accentTheme == 'green')) {
@@ -280,10 +323,31 @@ class AppController extends ChangeNotifier {
     if (fontScale != null) settings.fontScale = fontScale.clamp(0.85, 1.3);
     if (notificationsEnabled != null) settings.notificationsEnabled = notificationsEnabled;
     if (soundAlert != null) settings.soundAlert = soundAlert;
-    if (historyCount != null) settings.historyCount = historyCount.clamp(0, 100);
+    if (historyCount != null) settings.historyCount = historyCount.clamp(0, 500);
     if (autoReconnect != null) settings.autoReconnect = autoReconnect;
+    if (bypassVpnForClasses != null) settings.bypassVpnForClasses = bypassVpnForClasses;
     settingsRepo.save(settings);
     notifyListeners();
+  }
+
+  Future<void> probeDirectVpnBypass() async {
+    if (bypassProbeBusy) return;
+    bypassProbeBusy = true;
+    notifyListeners();
+    try {
+      await refreshPermissionsAndVpn();
+      final res = await platform.probeDirectBypass();
+      bypassProbeOk = res.ok;
+      bypassProbeDetail = res.detail;
+      addLog(res.ok ? 'info' : 'warn', 'تست بایپس VPN: ${res.detail}');
+    } finally {
+      bypassProbeBusy = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> openAndroidVpnSettings() async {
+    await platform.openVpnSettings();
   }
 
   Future<void> updateGeminiSettings({
@@ -378,7 +442,17 @@ class AppController extends ChangeNotifier {
     final parts = <String>[];
     if (activeCount > 0) parts.add('${toPersianDigits(activeCount)} کلاس متصل');
     if (anyTimerActive) parts.add('تایمر فعال');
-    if (anyAutomationEnabled) parts.add('اتوماسیون وادانا');
+    if (anyAutomationEnabled) {
+      final failing = runtimes.values.where((r) => r.autoJoinPhase == 'failed').toList();
+      final waiting = runtimes.values.where((r) => r.autoJoinPhase == 'not_open' || r.autoJoinPhase == 'attempting').toList();
+      if (failing.isNotEmpty) {
+        parts.add('⚠ خطای ورود خودکار');
+      } else if (waiting.isNotEmpty) {
+        parts.add('⚡ ${waiting.first.autoJoinMessage.isNotEmpty ? waiting.first.autoJoinMessage : 'در حال ورود خودکار'}');
+      } else {
+        parts.add('اتوماسیون وادانا');
+      }
+    }
     if (needMic) parts.add('Gemini Live');
 
     await platform.startForegroundService(
@@ -535,6 +609,15 @@ class AppController extends ChangeNotifier {
     rt.roomTitle = courseTitle.isNotEmpty ? courseTitle : parsed.host;
     rt.onlineUsers = 0;
     rt.chatPods.clear();
+    rt.lastEntryMode = entryMode;
+    rt.repeatLiveStatus = <String, dynamic>{};
+    rt.historySessionId = chatHistoryRepo.startOrResumeSession(
+      accountId,
+      roomTitle: rt.roomTitle,
+      courseTitle: courseTitle,
+      host: parsed.host,
+      iranNow: iranClock.nowIran(),
+    );
 
     final sessionHash = makeSessionHash(parsed.host, parsed.path, parsed.session);
     final alreadyGreeted = rt.config.greetedSessions.contains(sessionHash);
@@ -618,6 +701,26 @@ class AppController extends ChangeNotifier {
       case 'status':
         rt.connState = (payload['state'] ?? 'disconnected').toString();
         rt.connStatusText = (payload['text'] ?? '').toString();
+        if (rt.connState == 'connected' && rt.autoJoinedCurrent) {
+          rt.autoJoinPhase = 'connected';
+          rt.autoJoinMessage = 'متصل به کلاس «${rt.roomTitle}»';
+          rt.autoJoinAttempts = 0;
+          rt.autoNotifiedFailKey = '';
+        } else if (rt.connState == 'error' && rt.lastEntryMode == 'auto' && rt.config.automationEnabled) {
+          rt.autoJoinPhase = 'failed';
+          rt.autoJoinMessage = 'اتصال اتاق ناموفق بود: ${rt.connStatusText}';
+          rt.activeAutoCourseId = '';
+          rt.autoJoinedCurrent = false;
+          final fkey = 'ws_err|${rt.roomTitle}|${rt.connStatusText}';
+          if (settings.notificationsEnabled && rt.autoNotifiedFailKey != fkey) {
+            rt.autoNotifiedFailKey = fkey;
+            unawaited(platform.showNotification(
+              id: 6300 + accountId.hashCode.abs() % 50,
+              title: '❌ ورود خودکار ناموفق (${rt.config.label})',
+              body: rt.autoJoinMessage,
+            ));
+          }
+        }
         if (repId != null && rt.connState == 'connected') {
           reportsRepo.recordEvent(repId, 'ورود موفق به چت اتاق', iranClock.nowIran());
         }
@@ -625,11 +728,18 @@ class AppController extends ChangeNotifier {
       case 'room_info':
         final title = (payload['room_title'] ?? '').toString();
         final uname = (payload['user_name'] ?? '').toString();
-        if (title.isNotEmpty) rt.roomTitle = title;
+        if (title.isNotEmpty) {
+          rt.roomTitle = title;
+          if (rt.historySessionId.isNotEmpty) {
+            chatHistoryRepo.updateSessionTitle(accountId, rt.historySessionId, title);
+          }
+        }
         if (uname.isNotEmpty) rt.connectedUserName = uname;
         if (repId != null) {
           reportsRepo.updateMeta(repId, roomTitle: title, userName: uname);
         }
+      case 'repeat_status':
+        rt.repeatLiveStatus = Map<String, dynamic>.from(payload);
       case 'pod_found':
         final pid = (payload['pod_id'] ?? '').toString();
         final pname = (payload['pod_name'] ?? '').toString();
@@ -644,8 +754,11 @@ class AppController extends ChangeNotifier {
         final msg = payload['chat_message'];
         if (msg is ChatMessage) {
           rt.messages.add(msg);
-          if (rt.messages.length > 400) {
-            rt.messages.removeRange(0, rt.messages.length - 400);
+          if (rt.messages.length > 500) {
+            rt.messages.removeRange(0, rt.messages.length - 500);
+          }
+          if (rt.historySessionId.isNotEmpty) {
+            chatHistoryRepo.appendMessage(accountId, rt.historySessionId, msg);
           }
           if (!msg.isHistory) {
             if (repId != null) {
@@ -663,7 +776,7 @@ class AppController extends ChangeNotifier {
         final text = (payload['text'] ?? '').toString();
         final podName = (payload['pod_name'] ?? '').toString();
         final cnt = (payload['count'] as num?)?.toInt() ?? 0;
-        rt.messages.add(ChatMessage(
+        final botMsg = ChatMessage(
           id: 'bot_auto_${DateTime.now().microsecondsSinceEpoch}',
           podId: (payload['pod_id'] ?? '').toString(),
           podName: podName,
@@ -677,7 +790,11 @@ class AppController extends ChangeNotifier {
           isHistory: false,
           isMe: false,
           isAutoBot: true,
-        ));
+        );
+        rt.messages.add(botMsg);
+        if (rt.historySessionId.isNotEmpty) {
+          chatHistoryRepo.appendMessage(accountId, rt.historySessionId, botMsg);
+        }
         if (repId != null) {
           reportsRepo.recordMessage(
             sessionId: repId,
@@ -699,7 +816,7 @@ class AppController extends ChangeNotifier {
         final hash = (payload['session_hash'] ?? '').toString();
         final text = (payload['text'] ?? '').toString();
         final podName = (payload['pod_name'] ?? '').toString();
-        rt.messages.add(ChatMessage(
+        final greetMsg = ChatMessage(
           id: 'bot_greet_${DateTime.now().microsecondsSinceEpoch}',
           podId: (payload['pod_id'] ?? '').toString(),
           podName: podName,
@@ -713,7 +830,11 @@ class AppController extends ChangeNotifier {
           isHistory: false,
           isMe: false,
           isAutoBot: true,
-        ));
+        );
+        rt.messages.add(greetMsg);
+        if (rt.historySessionId.isNotEmpty) {
+          chatHistoryRepo.appendMessage(accountId, rt.historySessionId, greetMsg);
+        }
         if (hash.isNotEmpty && !rt.config.greetedSessions.contains(hash)) {
           rt.config.greetedSessions.insert(0, hash);
           if (rt.config.greetedSessions.length > 40) {
@@ -789,29 +910,41 @@ class AppController extends ChangeNotifier {
     SharedClassItem item, {
     required bool isActiveView,
   }) {
+    if (item.imageBytes.isEmpty) return;
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
     var replaced = false;
+    var stored = item;
     for (var i = 0; i < rt.sharedImages.length; i++) {
       if (rt.sharedImages[i].id == item.id) {
-        rt.sharedImages[i] = item;
+        final prev = rt.sharedImages[i];
+        stored = item.copyWith(
+          seq: prev.seq > 0 ? prev.seq : (i + 1),
+          receivedAtMs: prev.receivedAtMs > 0 ? prev.receivedAtMs : nowMs,
+        );
+        rt.sharedImages[i] = stored;
         replaced = true;
         break;
       }
     }
     if (!replaced) {
-      rt.sharedImages.add(item);
-      if (rt.sharedImages.length > 40) {
-        rt.sharedImages.removeRange(0, rt.sharedImages.length - 40);
+      rt.sharedSeq += 1;
+      stored = item.copyWith(seq: rt.sharedSeq, receivedAtMs: nowMs);
+      rt.sharedImages.add(stored);
+      if (rt.sharedImages.length > 60) {
+        rt.sharedImages.removeRange(0, rt.sharedImages.length - 60);
       }
     }
-    rt.activeSharedId = item.id;
+    if (followInstructor || rt.activeSharedId.isEmpty) {
+      rt.activeSharedId = stored.id;
+    }
     rt.shareStatus = SharedMediaStatus(
-      podId: item.podId,
-      podName: item.podName,
-      ctId: item.ctId,
-      kind: item.kind,
+      podId: stored.podId,
+      podName: stored.podName,
+      ctId: stored.ctId,
+      kind: stored.kind,
       status: 'active',
-      title: item.title,
-      text: item.title,
+      title: stored.title,
+      text: stored.title,
     );
     if (!replaced && (!isActiveView || currentTabIndex != 7)) {
       rt.unreadSharedCount += 1;
@@ -819,16 +952,21 @@ class AppController extends ChangeNotifier {
         unawaited(platform.showNotification(
           id: 6200 + rt.config.id.hashCode.abs() % 50,
           title: '🖼 تصویر جدید در کلاس (${rt.config.label})',
-          body: item.title,
+          body: stored.title,
         ));
       }
     }
   }
 
   void _ingestSharedFrame(AccountRuntime rt, SharedClassItem item) {
+    if (item.imageBytes.isEmpty) return;
     for (var i = 0; i < rt.sharedImages.length; i++) {
       if (rt.sharedImages[i].id == item.id) {
-        rt.sharedImages[i] = item;
+        final prev = rt.sharedImages[i];
+        rt.sharedImages[i] = item.copyWith(
+          seq: prev.seq > 0 ? prev.seq : (i + 1),
+          receivedAtMs: prev.receivedAtMs > 0 ? prev.receivedAtMs : DateTime.now().millisecondsSinceEpoch,
+        );
         return;
       }
     }
@@ -877,8 +1015,61 @@ class AppController extends ChangeNotifier {
     notifyListeners();
   }
 
-  void selectSharedItem(String itemId) {
-    activeRuntime.activeSharedId = itemId;
+  List<SharedClassItem> sortedActiveSharedItems() =>
+      sortSharedClassItems(activeRuntime.sharedImages, mode: gallerySortMode);
+
+  int activeSharedSortedIndex() {
+    final sorted = sortedActiveSharedItems();
+    if (sorted.isEmpty) return -1;
+    final aid = activeRuntime.activeSharedId;
+    if (aid.isNotEmpty) {
+      final idx = sorted.indexWhere((it) => it.id == aid);
+      if (idx >= 0) return idx;
+    }
+    return sorted.length - 1;
+  }
+
+  void selectSharedItem(String itemId, {bool userTriggered = true}) {
+    final rt = activeRuntime;
+    rt.activeSharedId = itemId;
+    if (userTriggered &&
+        rt.sharedImages.isNotEmpty &&
+        itemId != rt.sharedImages.last.id &&
+        followInstructor) {
+      followInstructor = false;
+    }
+    notifyListeners();
+  }
+
+  void stepGallery(int delta) {
+    final sorted = sortedActiveSharedItems();
+    if (sorted.length <= 1) return;
+    final cur = activeSharedSortedIndex();
+    final nxt = (cur + delta).clamp(0, sorted.length - 1);
+    if (nxt == cur) return;
+    selectSharedItem(sorted[nxt].id, userTriggered: true);
+  }
+
+  void cycleGallerySortMode() {
+    const order = <String>['smart', 'newest', 'oldest'];
+    final idx = order.indexOf(gallerySortMode);
+    gallerySortMode = order[(idx + 1) % order.length];
+    notifyListeners();
+  }
+
+  void setFollowInstructor(bool enabled) {
+    followInstructor = enabled;
+    if (enabled && activeRuntime.sharedImages.isNotEmpty) {
+      activeRuntime.activeSharedId = activeRuntime.sharedImages.last.id;
+    }
+    notifyListeners();
+  }
+
+  void jumpToLatestSharedItem() {
+    followInstructor = true;
+    if (activeRuntime.sharedImages.isNotEmpty) {
+      activeRuntime.activeSharedId = activeRuntime.sharedImages.last.id;
+    }
     notifyListeners();
   }
 
@@ -901,6 +1092,7 @@ class AppController extends ChangeNotifier {
     final cur = rt.activeSharedItem;
     if (cur == null || cur.imageBytes.isEmpty) return;
     final nowStr = formatTimeHms(iranClock.nowIran());
+    rt.sharedSeq += 1;
     final snap = SharedClassItem(
       id: 'snap_${DateTime.now().millisecondsSinceEpoch}',
       podId: cur.podId,
@@ -914,6 +1106,8 @@ class AppController extends ChangeNotifier {
       height: cur.height,
       whenStr: nowStr,
       isLive: false,
+      seq: rt.sharedSeq,
+      receivedAtMs: DateTime.now().millisecondsSinceEpoch,
     );
     rt.sharedImages.add(snap);
     rt.activeSharedId = snap.id;
@@ -1029,6 +1223,30 @@ class AppController extends ChangeNotifier {
 
   void clearChatFeed(String accountId) {
     runtimes[accountId]?.messages.clear();
+    notifyListeners();
+  }
+
+  List<ChatHistorySessionSummary> getOldChatSessions([String? accountId]) =>
+      chatHistoryRepo.getSessions(accountId ?? activeRuntime.config.id);
+
+  List<ChatMessage> getOldChatSessionMessages(String sessionId, [String? accountId]) =>
+      chatHistoryRepo.getSessionMessages(accountId ?? activeRuntime.config.id, sessionId);
+
+  void loadOldChatSessionIntoFeed(String sessionId, [String? accountId]) {
+    final aid = accountId ?? activeRuntime.config.id;
+    final rt = runtimes[aid];
+    if (rt == null) return;
+    final msgs = chatHistoryRepo.getSessionMessages(aid, sessionId);
+    if (msgs.isEmpty) return;
+    rt.messages
+      ..clear()
+      ..addAll(msgs);
+    notifyListeners();
+  }
+
+  Future<void> clearSavedChatHistory([String? accountId]) async {
+    final aid = accountId ?? activeRuntime.config.id;
+    await chatHistoryRepo.clearAccountHistory(aid);
     notifyListeners();
   }
 
@@ -1237,7 +1455,22 @@ class AppController extends ChangeNotifier {
   }) async {
     final rt = runtimes[accountId];
     if (rt == null) return;
-    if (enabled != null) rt.config.automationEnabled = enabled;
+    if (enabled != null) {
+      rt.config.automationEnabled = enabled;
+      if (enabled) {
+        rt.autoJoinPhase = 'waiting';
+        rt.autoJoinMessage = 'ورود خودکار روشن شد — در حال بررسی برنامه کلاسی...';
+        rt.autoJoinAttempts = 0;
+        rt.lastAutoJoinAttempt = null;
+        rt.autoJoinNextRetryAt = null;
+        rt.autoNotifiedFailKey = '';
+        rt.autoNotifiedWaitKey = '';
+      } else {
+        rt.autoJoinPhase = 'off';
+        rt.autoJoinMessage = 'ورود خودکار خاموش است.';
+        rt.autoJoinNextRetryAt = null;
+      }
+    }
     if (preJoinMins != null) rt.config.preJoinMins = preJoinMins.clamp(-30, 30);
     if (disconnectOnEnd != null) rt.config.disconnectOnEnd = disconnectOnEnd;
     if (switchToChat != null) rt.config.switchToChat = switchToChat;
@@ -1247,14 +1480,41 @@ class AppController extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<String?> retryActiveAutoJoinNow(String accountId) async {
+    final rt = runtimes[accountId];
+    if (rt == null) return 'اکانت یافت نشد.';
+    _evaluateAccountSchedule(rt, iranClock.nowIran());
+    final occ = rt.currentOccurrence;
+    if (occ == null) {
+      return 'در این لحظه کلاس فعالی در برنامه هفتگی وجود ندارد.';
+    }
+    rt.lastAutoJoinAttempt = null;
+    rt.autoJoinNextRetryAt = null;
+    rt.autoNotifiedFailKey = '';
+    return joinCourseNow(accountId, occ.course, isAuto: true);
+  }
+
   Future<String?> joinCourseNow(String accountId, CourseInfo course, {bool isAuto = false}) async {
     final rt = runtimes[accountId];
     if (rt == null) return 'اکانت یافت نشد.';
+    if (isAuto && rt.isJoiningAuto) return null;
+    if (isAuto) {
+      rt.isJoiningAuto = true;
+      rt.autoJoinAttempts += 1;
+      rt.autoJoinPhase = 'attempting';
+      rt.autoJoinMessage =
+          'در حال دریافت لینک و ورود به «${course.title}» (تلاش ${toPersianDigits(rt.autoJoinAttempts)})...';
+      notifyListeners();
+      unawaited(_syncForegroundService());
+    }
+
     try {
       var vc = rt.vadanaClient;
       if (vc == null || !vc.loggedIn) {
         if (rt.config.termUrl.isEmpty || rt.config.studentId.isEmpty || rt.cachedPassword.isEmpty) {
-          return 'ابتدا وارد سامانه وادانا شوید.';
+          const msg = 'ابتدا در تب «وادانا» با ذخیره رمز وارد سامانه شوید.';
+          if (isAuto) _recordAutoJoinOutcome(rt, course.title, phase: 'failed', message: msg);
+          return msg;
         }
         vc = VadanaClient();
         await vc.login(rt.config.termUrl, rt.config.studentId, rt.cachedPassword);
@@ -1279,19 +1539,86 @@ class AppController extends ChangeNotifier {
         if (err == null) {
           rt.autoJoinedCurrent = isAuto;
           rt.activeAutoCourseId = course.courseId;
+          if (isAuto) {
+            rt.autoJoinPhase = 'connected';
+            rt.autoJoinMessage = 'ورود خودکار به «${course.title}» انجام شد.';
+            rt.autoJoinAttempts = 0;
+            rt.autoJoinNextRetryAt = null;
+            rt.autoNotifiedFailKey = '';
+            rt.autoNotifiedWaitKey = '';
+            if (settings.notificationsEnabled) {
+              unawaited(platform.showNotification(
+                id: 6300 + accountId.hashCode.abs() % 50,
+                title: '✅ ورود خودکار موفق (${rt.config.label})',
+                body: 'وارد کلاس «${course.title}» شدید.',
+              ));
+            }
+          }
           if (rt.config.switchToChat && settings.activeAccountId == accountId) {
             currentTabIndex = 0;
           }
           notifyListeners();
+        } else if (isAuto) {
+          _recordAutoJoinOutcome(rt, course.title, phase: 'failed', message: err);
         }
         return err;
       }
       if (res.status == 'not_open') {
-        return 'کلاس «${course.title}» هنوز توسط استاد باز نشده است.';
+        final msg = 'کلاس «${course.title}» هنوز توسط استاد باز نشده است.';
+        if (isAuto) _recordAutoJoinOutcome(rt, course.title, phase: 'not_open', message: msg);
+        return msg;
       }
-      return 'نشست وادانا منقضی شده؛ دوباره وارد شوید.';
+      const expMsg = 'نشست وادانا منقضی شده؛ دوباره وارد شوید.';
+      if (isAuto) _recordAutoJoinOutcome(rt, course.title, phase: 'failed', message: expMsg);
+      return expMsg;
     } catch (e) {
-      return '$e';
+      final rawErr = '$e';
+      final friendly = vpnStatus.viaVpn && !settings.bypassVpnForClasses
+          ? 'خطای شبکه (VPN روشن است و بایپس خاموش است): $rawErr'
+          : (vpnStatus.viaVpn
+              ? 'خطای اتصال به دانشگاه با VPN روشن — از تنظیمات VPN برنامه را استثنا کنید ($rawErr)'
+              : rawErr);
+      if (isAuto) _recordAutoJoinOutcome(rt, course.title, phase: 'failed', message: friendly);
+      return friendly;
+    } finally {
+      if (isAuto) {
+        rt.isJoiningAuto = false;
+        unawaited(_syncForegroundService());
+        notifyListeners();
+      }
+    }
+  }
+
+  void _recordAutoJoinOutcome(
+    AccountRuntime rt,
+    String courseTitle, {
+    required String phase,
+    required String message,
+  }) {
+    rt.autoJoinPhase = phase;
+    rt.autoJoinMessage = message;
+    rt.autoJoinNextRetryAt = DateTime.now().add(const Duration(seconds: 30));
+    if (!settings.notificationsEnabled) return;
+    if (phase == 'not_open') {
+      final wkey = 'wait|$courseTitle|${rt.currentOccurrence?.startDt.toIso8601String() ?? ''}';
+      if (rt.autoNotifiedWaitKey != wkey) {
+        rt.autoNotifiedWaitKey = wkey;
+        unawaited(platform.showNotification(
+          id: 6300 + rt.config.id.hashCode.abs() % 50,
+          title: '⏳ منتظر شروع کلاس (${rt.config.label})',
+          body: 'کلاس «$courseTitle» هنوز باز نشده؛ هر ۳۰ ثانیه دوباره بررسی می‌شود.',
+        ));
+      }
+    } else if (phase == 'failed') {
+      final fkey = 'fail|$courseTitle|${message.length > 40 ? message.substring(0, 40) : message}';
+      if (rt.autoNotifiedFailKey != fkey) {
+        rt.autoNotifiedFailKey = fkey;
+        unawaited(platform.showNotification(
+          id: 6300 + rt.config.id.hashCode.abs() % 50,
+          title: '❌ ورود خودکار ناموفق (${rt.config.label})',
+          body: message.length > 140 ? '${message.substring(0, 140)}…' : message,
+        ));
+      }
     }
   }
 
@@ -1304,11 +1631,16 @@ class AppController extends ChangeNotifier {
     rt.currentOccurrence = eval.active.isNotEmpty ? eval.active.first : null;
     rt.nextOccurrence = eval.next;
 
-    // Schedule exact Android wake alarm for next upcoming class when automation is ON
+    // Schedule exact Android wake alarm ONCE per occurrence (never spam every second!)
     if (rt.config.automationEnabled && eval.next != null) {
       final secsUntilJoin =
           eval.next!.secondsUntilStart - (rt.config.preJoinMins * 60);
-      if (secsUntilJoin > 15 && secsUntilJoin < 86400 * 3) {
+      final alarmKey =
+          '${eval.next!.course.courseId}|${eval.next!.startDt.toIso8601String()}|${rt.config.preJoinMins}';
+      if (secsUntilJoin > 15 &&
+          secsUntilJoin < 86400 * 3 &&
+          rt.lastScheduledAlarmKey != alarmKey) {
+        rt.lastScheduledAlarmKey = alarmKey;
         final trigger = DateTime.now().add(Duration(seconds: secsUntilJoin.round()));
         unawaited(platform.scheduleExactAlarm(
           alarmId: 800 + (rt.config.id.hashCode.abs() % 500),
@@ -1344,10 +1676,12 @@ class AppController extends ChangeNotifier {
         final activeOcc = rt.currentOccurrence;
         if (rt.config.automationEnabled) {
           if (activeOcc != null) {
-            final needJoin = !rt.isConnected && !rt.isBusyConnecting;
+            final isAlreadyInThisClass =
+                (rt.isConnected || rt.isBusyConnecting) &&
+                rt.activeAutoCourseId == activeOcc.course.courseId;
             final cooldownOk = rt.lastAutoJoinAttempt == null ||
-                DateTime.now().difference(rt.lastAutoJoinAttempt!).inSeconds >= 35;
-            if (needJoin && cooldownOk) {
+                DateTime.now().difference(rt.lastAutoJoinAttempt!).inSeconds >= 30;
+            if (!isAlreadyInThisClass && !rt.isJoiningAuto && cooldownOk) {
               rt.lastAutoJoinAttempt = DateTime.now();
               rt.activeAutoEndDt = activeOcc.endDt;
               addLog('info', '⚡ تلاش ورود خودکار به «${activeOcc.course.title}»...', accountLabel: rt.config.label);
@@ -1361,7 +1695,12 @@ class AppController extends ChangeNotifier {
               rt.config.disconnectOnEnd &&
               rt.isConnected) {
             addLog('info', '⏱ پایان زمان کلاس؛ قطع خودکار اتصال.', accountLabel: rt.config.label);
+            rt.autoJoinPhase = 'waiting';
+            rt.autoJoinMessage = 'کلاس قبلی پایان یافت؛ در انتظار کلاس بعدی.';
             unawaited(disconnectAccount(rt.config.id, reason: 'پایان زمان کلاس (اتوماسیون)'));
+          } else if (!rt.isConnected && rt.autoJoinPhase != 'waiting') {
+            rt.autoJoinPhase = 'waiting';
+            rt.autoJoinMessage = '';
           }
         }
       }

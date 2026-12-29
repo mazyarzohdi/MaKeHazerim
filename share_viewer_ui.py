@@ -64,6 +64,57 @@ def pixmap_from_item(item: Optional[Dict[str, Any]]) -> QPixmap:
     return QPixmap()
 
 
+def sort_gallery_items(items: List[Dict[str, Any]], mode: str = "smart") -> List[Dict[str, Any]]:
+    """Return gallery items in a deterministic, clean order.
+
+    - 'smart': chronological order where pages of the same PDF stay neatly sorted ascending (1, 2, 3...)
+    - 'newest': newest received first
+    - 'oldest': oldest received first
+    """
+    if not items:
+        return []
+    indexed = list(enumerate(items))
+    if mode == "newest":
+        indexed.sort(
+            key=lambda pair: (
+                int(pair[1].get("seq") or pair[0]),
+                int(pair[1].get("received_at_ms") or 0),
+                pair[0],
+            ),
+            reverse=True,
+        )
+        return [it for _, it in indexed]
+    if mode == "oldest":
+        indexed.sort(
+            key=lambda pair: (
+                int(pair[1].get("seq") or pair[0]),
+                int(pair[1].get("received_at_ms") or 0),
+                pair[0],
+            )
+        )
+        return [it for _, it in indexed]
+
+    # 'smart': group PDF pages of the same document at the document's first arrival seq, ordered by page_num
+    doc_first_seq: Dict[str, int] = {}
+    for idx, it in indexed:
+        seq = int(it.get("seq") or idx)
+        if it.get("kind") == "pdf" and it.get("ct_id"):
+            dkey = f"{it.get('pod_id', '')}:{it.get('ct_id', '')}"
+            if dkey not in doc_first_seq or seq < doc_first_seq[dkey]:
+                doc_first_seq[dkey] = seq
+
+    def _smart_key(pair: tuple[int, Dict[str, Any]]) -> tuple[int, int, int]:
+        idx, it = pair
+        seq = int(it.get("seq") or idx)
+        if it.get("kind") == "pdf" and it.get("ct_id"):
+            dkey = f"{it.get('pod_id', '')}:{it.get('ct_id', '')}"
+            return (doc_first_seq.get(dkey, seq), int(it.get("page_num") or 0), seq)
+        return (seq, 0, idx)
+
+    indexed.sort(key=_smart_key)
+    return [it for _, it in indexed]
+
+
 def _sanitize_filename(name: str) -> str:
     cleaned = re.sub(r'[<>:"/\\|?*\r\n\t]+', "_", str(name or "").strip()).strip("._ ")
     return cleaned[:64] or "shared_image"
@@ -246,7 +297,10 @@ class InteractiveImageCanvas(QScrollArea):
 
 
 class SharedImagePopoutDialog(QDialog):
-    """Floating resizable window for viewing a shared image or live professor screen."""
+    """Floating resizable window for viewing a shared image or live professor screen with gallery navigation."""
+
+    prev_requested = Signal()
+    next_requested = Signal()
 
     def __init__(
         self,
@@ -268,6 +322,18 @@ class SharedImagePopoutDialog(QDialog):
 
         bar = QHBoxLayout()
         bar.setSpacing(6)
+        self._btn_prev = QPushButton("› قبلی")
+        self._btn_prev.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._btn_prev.clicked.connect(self.prev_requested.emit)
+        self._pos_lbl = QLabel("")
+        self._pos_lbl.setStyleSheet("font-size: 11.5px; font-weight: 700;")
+        self._btn_next = QPushButton("بعدی ‹")
+        self._btn_next.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._btn_next.clicked.connect(self.next_requested.emit)
+        bar.addWidget(self._btn_prev)
+        bar.addWidget(self._pos_lbl)
+        bar.addWidget(self._btn_next)
+
         self._title_lbl = QLabel(title or "تصویر اشتراکی")
         self._title_lbl.setStyleSheet("font-weight: 700; font-size: 13px;")
         bar.addWidget(self._title_lbl, 1)
@@ -300,10 +366,41 @@ class SharedImagePopoutDialog(QDialog):
         btn_z_out.clicked.connect(lambda: self.canvas.zoom_step(-0.2))
         self.apply_theme()
 
-    def update_live_pixmap(self, title: str, pix: QPixmap) -> None:
+    def update_live_pixmap(
+        self,
+        title: str,
+        pix: QPixmap,
+        *,
+        preserve_zoom: bool = True,
+        index: int = -1,
+        total: int = 0,
+    ) -> None:
         if title:
             self._title_lbl.setText(title)
-        self.canvas.set_pixmap(pix, preserve_zoom=True)
+            self.setWindowTitle(title)
+        self.canvas.set_pixmap(pix, preserve_zoom=preserve_zoom)
+        self.update_nav_state(index, total)
+
+    def update_nav_state(self, index: int, total: int) -> None:
+        has_multi = total > 1 and 0 <= index < total
+        self._btn_prev.setVisible(total > 1)
+        self._btn_next.setVisible(total > 1)
+        self._pos_lbl.setVisible(total > 1)
+        if has_multi:
+            self._pos_lbl.setText(f"{index + 1} / {total}")
+            self._btn_prev.setEnabled(index > 0)
+            self._btn_next.setEnabled(index < total - 1)
+
+    def keyPressEvent(self, event) -> None:  # noqa: N802
+        if event.key() == Qt.Key.Key_Right:
+            self.prev_requested.emit()
+            event.accept()
+            return
+        if event.key() == Qt.Key.Key_Left:
+            self.next_requested.emit()
+            event.accept()
+            return
+        super().keyPressEvent(event)
 
     def _toggle_ontop(self, on: bool) -> None:
         self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, bool(on))
@@ -533,6 +630,7 @@ class ShareViewerTabWidget(QWidget):
     snapshot_requested = Signal()                       # save current live screen frame to gallery
     refresh_requested = Signal()                        # force re-sync/re-fetch active Share Pod
     clear_history_requested = Signal()
+    toast_requested = Signal(str, str)                  # (message, kind)
 
     def __init__(
         self,
@@ -551,17 +649,25 @@ class ShareViewerTabWidget(QWidget):
         self._toggle_factory = toggle_factory
 
         self._items: List[Dict[str, Any]] = []
+        self._raw_items: List[Dict[str, Any]] = []
         self._active_item: Optional[Dict[str, Any]] = None
         self._active_id: str = ""
+        self._latest_id: str = ""
         self._status_info: Dict[str, Any] = {}
         self._account_label: str = ""
         self._follow_instructor: bool = True
+        self._sort_mode: str = "smart"  # smart | newest | oldest
         self._popout_dlg: Optional[SharedImagePopoutDialog] = None
         self._thumb_buttons: Dict[str, QPushButton] = {}
 
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self._build_ui()
         self.apply_theme()
+
+    @property
+    def follow_instructor(self) -> bool:
+        return self._follow_instructor
 
     def _build_ui(self) -> None:
         root = QVBoxLayout(self)
@@ -712,6 +818,48 @@ class ShareViewerTabWidget(QWidget):
         self.canvas.setVisible(False)
         sl.addWidget(self.canvas, 1)
 
+        # Gallery Prev / Next Navigation Bar (works for ALL images, PDFs, whiteboards & snapshots)
+        self._gal_nav = QWidget()
+        self._gal_nav.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        gnl = QHBoxLayout(self._gal_nav)
+        gnl.setContentsMargins(4, 2, 4, 0)
+        gnl.setSpacing(8)
+
+        self._btn_gal_prev = QPushButton("› تصویر قبلی")
+        self._btn_gal_prev.setObjectName("GlassBtn")
+        self._btn_gal_prev.setFixedHeight(28)
+        self._btn_gal_prev.setToolTip("رفتن به تصویر قبلی در گالری (کلید جهت راست ←/→)")
+        self._btn_gal_prev.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._btn_gal_prev.clicked.connect(lambda: self.step_gallery(-1))
+
+        self._gal_pos_lbl = QLabel("تصویر ۱ از ۱")
+        self._gal_pos_lbl.setObjectName("MiniMeta")
+        self._gal_pos_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._gal_pos_lbl.setMinimumWidth(96)
+
+        self._btn_gal_next = QPushButton("تصویر بعدی ‹")
+        self._btn_gal_next.setObjectName("GlassBtn")
+        self._btn_gal_next.setFixedHeight(28)
+        self._btn_gal_next.setToolTip("رفتن به تصویر بعدی در گالری (کلید جهت چپ)")
+        self._btn_gal_next.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._btn_gal_next.clicked.connect(lambda: self.step_gallery(1))
+
+        self._btn_jump_latest = QPushButton("● مشاهده جدیدترین اسلاید")
+        self._btn_jump_latest.setObjectName("CardActionBtn")
+        self._btn_jump_latest.setFixedHeight(28)
+        self._btn_jump_latest.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._btn_jump_latest.clicked.connect(self._jump_to_latest_slide)
+        self._btn_jump_latest.setVisible(False)
+
+        gnl.addStretch(1)
+        gnl.addWidget(self._btn_gal_prev)
+        gnl.addWidget(self._gal_pos_lbl)
+        gnl.addWidget(self._btn_gal_next)
+        gnl.addWidget(self._btn_jump_latest)
+        gnl.addStretch(1)
+        self._gal_nav.setVisible(False)
+        sl.addWidget(self._gal_nav)
+
         # Contextual footer deck inside stage card (PDF page switcher / Live Screen Snapshot)
         self._pdf_nav = QWidget()
         self._pdf_nav.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
@@ -719,7 +867,7 @@ class ShareViewerTabWidget(QWidget):
         pnl.setContentsMargins(4, 2, 4, 0)
         pnl.setSpacing(8)
         pnl.addStretch(1)
-        self._btn_pdf_prev = QPushButton("‹ صفحه قبلی")
+        self._btn_pdf_prev = QPushButton("› صفحه قبلی PDF")
         self._btn_pdf_prev.setObjectName("GlassBtn")
         self._btn_pdf_prev.setFixedHeight(26)
         self._btn_pdf_prev.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -730,7 +878,7 @@ class ShareViewerTabWidget(QWidget):
         self._pdf_page_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._pdf_page_lbl.setMinimumWidth(84)
 
-        self._btn_pdf_next = QPushButton("صفحه بعدی ›")
+        self._btn_pdf_next = QPushButton("صفحه بعدی PDF ‹")
         self._btn_pdf_next.setObjectName("GlassBtn")
         self._btn_pdf_next.setFixedHeight(26)
         self._btn_pdf_next.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -773,6 +921,24 @@ class ShareViewerTabWidget(QWidget):
         self._gal_title.setObjectName("CardTitle")
         gh.addWidget(self._gal_title, 1)
 
+        self._btn_sort = QPushButton("مرتب‌سازی: هوشمند")
+        self._btn_sort.setObjectName("GlassBtn")
+        self._btn_sort.setFixedHeight(25)
+        self._btn_sort.setToolTip("تغییر ترتیب گالری (هوشمند بر اساس صفحه و زمان / جدیدترین / قدیمی‌ترین)")
+        self._btn_sort.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._btn_sort.clicked.connect(self._cycle_sort_mode)
+        gh.addWidget(self._btn_sort)
+
+        self._btn_follow = QPushButton("همگام با استاد: روشن")
+        self._btn_follow.setObjectName("GlassBtn")
+        self._btn_follow.setCheckable(True)
+        self._btn_follow.setChecked(True)
+        self._btn_follow.setFixedHeight(25)
+        self._btn_follow.setToolTip("وقتی روشن است، با آمدن تصویر جدید از استاد به‌طور خودکار به آن منتقل می‌شود.")
+        self._btn_follow.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._btn_follow.toggled.connect(self._on_follow_toggled)
+        gh.addWidget(self._btn_follow)
+
         self._btn_clear = QPushButton("پاک کردن گالری")
         self._btn_clear.setObjectName("GlassBtn")
         self._btn_clear.setFixedHeight(25)
@@ -784,7 +950,7 @@ class ShareViewerTabWidget(QWidget):
         self._gal_scroll = QScrollArea()
         self._gal_scroll.setWidgetResizable(True)
         self._gal_scroll.setFrameShape(QFrame.Shape.NoFrame)
-        self._gal_scroll.setFixedHeight(92)
+        self._gal_scroll.setFixedHeight(96)
         self._gal_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self._gal_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self._gal_scroll.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
@@ -793,10 +959,11 @@ class ShareViewerTabWidget(QWidget):
 
         self._gal_inner = QWidget()
         self._gal_inner.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self._gal_inner.setSizePolicy(QSizePolicy.Policy.MinimumExpanding, QSizePolicy.Policy.Fixed)
         self._gal_lay = QHBoxLayout(self._gal_inner)
-        self._gal_lay.setContentsMargins(0, 2, 0, 2)
+        self._gal_lay.setContentsMargins(2, 3, 2, 3)
         self._gal_lay.setSpacing(8)
-        self._gal_lay.addStretch(1)
+        self._gal_lay.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         self._gal_scroll.setWidget(self._gal_inner)
         gl.addWidget(self._gal_scroll)
         root.addWidget(gal_card)
@@ -818,43 +985,137 @@ class ShareViewerTabWidget(QWidget):
     ) -> None:
         """Bind viewer completely to one AccountRuntime's isolated shared-images list."""
         self._account_label = account_label
-        self._items = list(items or [])
+        # Filter out any corrupt/undecodable image entries so valid images are never hidden
+        valid_raw = [it for it in (items or []) if not pixmap_from_item(it).isNull()]
+        self._raw_items = valid_raw
+        self._latest_id = str(valid_raw[-1].get("id") or "") if valid_raw else ""
+        self._items = sort_gallery_items(valid_raw, self._sort_mode)
         self._status_info = dict(status_info or {})
-        self._active_id = str(active_id or "")
 
+        desired_id = str(active_id or "") if self._follow_instructor else (self._active_id or str(active_id or ""))
         chosen: Optional[Dict[str, Any]] = None
-        if self._active_id:
+        if desired_id:
             for it in self._items:
-                if str(it.get("id") or "") == self._active_id:
+                if str(it.get("id") or "") == desired_id:
                     chosen = it
                     break
         if chosen is None and self._items:
-            chosen = self._items[-1]
-            self._active_id = str(chosen.get("id") or "")
-
+            chosen = self._items[-1] if self._sort_mode != "newest" else self._items[0]
+        self._active_id = str(chosen.get("id") or "") if chosen else ""
         self._active_item = chosen
+
         self._rebuild_gallery()
         self._display_active_item(preserve_zoom=False)
+
+    def _current_index(self) -> int:
+        if not self._items or not self._active_id:
+            return -1
+        for i, it in enumerate(self._items):
+            if str(it.get("id") or "") == self._active_id:
+                return i
+        return -1
+
+    def step_gallery(self, delta: int) -> None:
+        if len(self._items) <= 1:
+            return
+        idx = self._current_index()
+        if idx < 0:
+            idx = 0
+        nxt = max(0, min(len(self._items) - 1, idx + delta))
+        if nxt == idx:
+            return
+        target_id = str(self._items[nxt].get("id") or "")
+        if target_id:
+            self.select_item(target_id, user_triggered=True)
+
+    def _cycle_sort_mode(self) -> None:
+        order = ("smart", "newest", "oldest")
+        labels = {"smart": "مرتب‌سازی: هوشمند", "newest": "مرتب‌سازی: جدیدترین", "oldest": "مرتب‌سازی: قدیمی‌ترین"}
+        short_labels = {"smart": "هوشمند", "newest": "جدیدترین", "oldest": "قدیمی‌ترین"}
+        nxt = order[(order.index(self._sort_mode) + 1) % len(order)]
+        self._sort_mode = nxt
+        self._btn_sort.setText(labels[nxt])
+        self._items = sort_gallery_items(self._raw_items, self._sort_mode)
+        self._rebuild_gallery()
+        self._update_gallery_nav()
+        self.toast_requested.emit(f"ترتیب نمایش گالری روی «{short_labels[nxt]}» تنظیم شد", "success")
+
+    def _on_follow_toggled(self, checked: bool) -> None:
+        self._follow_instructor = bool(checked)
+        self._btn_follow.setText("همگام با استاد: روشن" if checked else "همگام با استاد: خاموش")
+        if checked and self._latest_id and self._latest_id != self._active_id:
+            self.select_item(self._latest_id, user_triggered=False)
+        else:
+            self._update_gallery_nav()
+        self.toast_requested.emit(
+            "همگام‌سازی خودکار با اسلاید استاد روشن شد" if checked else "حالت مرور آزاد گالری فعال شد",
+            "success" if checked else "info",
+        )
+
+    def _jump_to_latest_slide(self) -> None:
+        if self._latest_id:
+            self._btn_follow.setChecked(True)
+            self.select_item(self._latest_id, user_triggered=False)
+
+    def keyPressEvent(self, event) -> None:  # noqa: N802
+        if len(self._items) > 1:
+            if event.key() == Qt.Key.Key_Right:
+                self.step_gallery(-1)
+                event.accept()
+                return
+            if event.key() == Qt.Key.Key_Left:
+                self.step_gallery(1)
+                event.accept()
+                return
+        super().keyPressEvent(event)
 
     def update_live_frame(self, item: Dict[str, Any]) -> None:
         """Update canvas smoothly when a new live screen-share frame arrives without rebuilding the gallery."""
         if self._active_item is None or str(self._active_item.get("id") or "") != str(item.get("id") or ""):
             return
-        self._active_item = item
         pix = pixmap_from_item(item)
-        if not pix.isNull():
-            self.canvas.set_pixmap(pix, preserve_zoom=True)
-            self._update_header_for_item(item)
-            if self._popout_dlg is not None and self._popout_dlg.isVisible():
-                self._popout_dlg.update_live_pixmap(str(item.get("title") or "صفحه نمایش زنده"), pix)
+        if pix.isNull():
+            return
+        self._active_item = item
+        self.canvas.set_pixmap(pix, preserve_zoom=True)
+        self._update_header_for_item(item)
+        if self._popout_dlg is not None and self._popout_dlg.isVisible():
+            idx = self._current_index()
+            self._popout_dlg.update_live_pixmap(
+                str(item.get("title") or "صفحه نمایش زنده"),
+                pix,
+                preserve_zoom=True,
+                index=idx,
+                total=len(self._items),
+            )
 
-    def select_item(self, item_id: str) -> None:
+    def select_item(self, item_id: str, *, user_triggered: bool = True) -> None:
         for it in self._items:
             if str(it.get("id") or "") == item_id:
                 self._active_id = item_id
                 self._active_item = it
+                # If user manually browses an older slide, pause auto-follow so live updates don't hijack view
+                if user_triggered and self._latest_id and item_id != self._latest_id and self._follow_instructor:
+                    self._follow_instructor = False
+                    self._btn_follow.blockSignals(True)
+                    self._btn_follow.setChecked(False)
+                    self._btn_follow.setText("همگام با استاد: خاموش")
+                    self._btn_follow.blockSignals(False)
                 self._display_active_item(preserve_zoom=False)
                 self._refresh_thumb_selection()
+                btn = self._thumb_buttons.get(item_id)
+                if btn is not None:
+                    self._gal_scroll.ensureWidgetVisible(btn, 40, 10)
+                if self._popout_dlg is not None and self._popout_dlg.isVisible():
+                    pix = pixmap_from_item(it)
+                    if not pix.isNull():
+                        self._popout_dlg.update_live_pixmap(
+                            str(it.get("title") or "تصویر کلاس"),
+                            pix,
+                            preserve_zoom=False,
+                            index=self._current_index(),
+                            total=len(self._items),
+                        )
                 return
 
     def get_current_image_bytes(self) -> Optional[bytes]:
@@ -939,8 +1200,15 @@ class ShareViewerTabWidget(QWidget):
         title = self.get_current_title()
         if self._popout_dlg is None:
             self._popout_dlg = SharedImagePopoutDialog(self._t, title, pix, self)
-        else:
-            self._popout_dlg.update_live_pixmap(title, pix)
+            self._popout_dlg.prev_requested.connect(lambda: self.step_gallery(-1))
+            self._popout_dlg.next_requested.connect(lambda: self.step_gallery(1))
+        self._popout_dlg.update_live_pixmap(
+            title,
+            pix,
+            preserve_zoom=False,
+            index=self._current_index(),
+            total=len(self._items),
+        )
         self._popout_dlg.show()
         self._popout_dlg.raise_()
         self._popout_dlg.activateWindow()
@@ -967,6 +1235,7 @@ class ShareViewerTabWidget(QWidget):
                 self._kind_pill.setText("در انتظار اشتراک‌گذاری")
                 self._title_lbl.setText("هنوز تصویری از سمت استاد دریافت نشده است")
             self._meta_lbl.setText("")
+            self._gal_nav.setVisible(False)
             self._pdf_nav.setVisible(False)
             self._snap_bar.setVisible(False)
             self._sync_action_buttons()
@@ -975,16 +1244,40 @@ class ShareViewerTabWidget(QWidget):
 
         pix = pixmap_from_item(item)
         if pix.isNull():
-            self.canvas.setVisible(False)
-            self._empty_box.setVisible(True)
-            self._sync_action_buttons()
-            return
+            # Fallback to another valid gallery item instead of hiding everything
+            fallback = next((it for it in self._items if not pixmap_from_item(it).isNull()), None)
+            if fallback is not None and fallback is not item:
+                self._active_item = fallback
+                self._active_id = str(fallback.get("id") or "")
+                pix = pixmap_from_item(fallback)
+                item = fallback
+            else:
+                self.canvas.setVisible(False)
+                self._empty_box.setVisible(True)
+                self._gal_nav.setVisible(False)
+                self._sync_action_buttons()
+                return
 
         self._empty_box.setVisible(False)
         self.canvas.setVisible(True)
         self.canvas.set_pixmap(pix, preserve_zoom=preserve_zoom)
         self._update_header_for_item(item)
+        self._update_gallery_nav()
         self._sync_action_buttons()
+
+    def _update_gallery_nav(self) -> None:
+        total = len(self._items)
+        idx = self._current_index()
+        show_nav = total > 1 and 0 <= idx < total
+        self._gal_nav.setVisible(show_nav)
+        if show_nav:
+            self._gal_pos_lbl.setText(f"تصویر {idx + 1} از {total}")
+            self._btn_gal_prev.setEnabled(idx > 0)
+            self._btn_gal_next.setEnabled(idx < total - 1)
+            has_newer = bool(self._latest_id and self._latest_id != self._active_id and not self._follow_instructor)
+            self._btn_jump_latest.setVisible(has_newer)
+        else:
+            self._btn_jump_latest.setVisible(False)
 
     def _update_header_for_item(self, item: Dict[str, Any]) -> None:
         kind = str(item.get("kind") or "image")
@@ -1046,37 +1339,38 @@ class ShareViewerTabWidget(QWidget):
             lbl = QLabel("تصاویر و اسلایدهای دریافتی این کلاس به ترتیب اینجا ذخیره می‌شوند.")
             lbl.setObjectName("MiniMeta")
             self._gal_lay.addWidget(lbl)
-            self._gal_lay.addStretch(1)
+            self._gal_inner.adjustSize()
             return
 
-        # Show newest items first so student sees the latest slide immediately on the right (RTL start)
-        for item in reversed(self._items):
+        for idx, item in enumerate(self._items):
             iid = str(item.get("id") or "")
             pix = pixmap_from_item(item)
             btn = QPushButton()
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
-            btn.setFixedSize(128, 78)
-            btn.clicked.connect(lambda _=False, x=iid: self.select_item(x))
+            btn.setFixedSize(130, 80)
+            btn.clicked.connect(lambda _=False, x=iid: self.select_item(x, user_triggered=True))
 
             bl = QVBoxLayout(btn)
             bl.setContentsMargins(5, 5, 5, 4)
             bl.setSpacing(3)
 
             thumb = QLabel()
-            thumb.setFixedSize(116, 48)
+            thumb.setFixedSize(118, 48)
             thumb.setAlignment(Qt.AlignmentFlag.AlignCenter)
             thumb.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
             if not pix.isNull():
                 thumb.setPixmap(
-                    pix.scaled(114, 46, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+                    pix.scaled(116, 46, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
                 )
             bl.addWidget(thumb)
 
             short_t = str(item.get("title") or "تصویر").strip()
             if item.get("page_num") and item.get("page_count"):
                 short_t = f"ص{item['page_num']}: {short_t}"
-            if len(short_t) > 16:
-                short_t = short_t[:15] + "…"
+            else:
+                short_t = f"#{idx + 1} {short_t}"
+            if len(short_t) > 17:
+                short_t = short_t[:16] + "…"
             cap = QLabel(short_t)
             cap.setAlignment(Qt.AlignmentFlag.AlignCenter)
             cap.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
@@ -1088,8 +1382,11 @@ class ShareViewerTabWidget(QWidget):
             self._thumb_buttons[iid] = btn
             self._gal_lay.addWidget(btn)
 
-        self._gal_lay.addStretch(1)
+        self._gal_inner.adjustSize()
         self._refresh_thumb_selection()
+        sel_btn = self._thumb_buttons.get(self._active_id)
+        if sel_btn is not None:
+            self._gal_scroll.ensureWidgetVisible(sel_btn, 40, 10)
 
     def _refresh_thumb_selection(self) -> None:
         t = self._t()

@@ -965,3 +965,69 @@ Future<void> showAddAccountDialog(
     ),
   );
 }
+
+/// Sleek floating toast confirmation for user toggles and saved settings.
+void showActionToast(
+  BuildContext context,
+  AppPalette palette,
+  String message, {
+  bool isSuccess = true,
+}) {
+  final messenger = ScaffoldMessenger.maybeOf(context);
+  if (messenger == null || message.trim().isEmpty) return;
+  messenger.clearSnackBars();
+  final bg = isSuccess
+      ? (palette.isDark ? const Color(0xFF0F261E) : const Color(0xFFECFDF5))
+      : (palette.isDark ? const Color(0xFF1A1D26) : const Color(0xFFF8FAFC));
+  final border = isSuccess
+      ? palette.success.withValues(alpha: 0.55)
+      : palette.cardBorder;
+  final fg = isSuccess
+      ? (palette.isDark ? const Color(0xFFECFDF5) : const Color(0xFF065F46))
+      : palette.textPrimary;
+  messenger.showSnackBar(
+    SnackBar(
+      behavior: SnackBarBehavior.floating,
+      elevation: 0,
+      backgroundColor: Colors.transparent,
+      padding: EdgeInsets.zero,
+      margin: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+      duration: const Duration(milliseconds: 1900),
+      content: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+        decoration: BoxDecoration(
+          color: bg,
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: border, width: 1.0),
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withValues(alpha: palette.isDark ? 0.36 : 0.10),
+              blurRadius: 16,
+              offset: const Offset(0, 6),
+            ),
+          ],
+        ),
+        child: Row(
+          children: [
+            Icon(
+              isSuccess ? Icons.check_circle_rounded : Icons.info_outline_rounded,
+              color: isSuccess ? palette.success : palette.textSecondary,
+              size: 19,
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                message,
+                style: TextStyle(
+                  color: fg,
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    ),
+  );
+}

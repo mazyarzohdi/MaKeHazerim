@@ -54,7 +54,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from chat_watcher import format_countdown
+from chat_watcher import format_countdown, probe_direct_connectivity
 from vadana_automation import (
     ActiveOccurrence,
     ClassSlot,
@@ -117,6 +117,22 @@ class ClockSyncWorker(QThread):
             self.synced.emit(dt, src, ok)
         except Exception:
             self.synced.emit(datetime.now(tz=TEHRAN_TZ), "ساعت سیستم", False)
+
+
+class DirectProbeWorker(QThread):
+    probed = Signal(bool, str)
+
+    def __init__(self, preferred_iface: Optional[str]) -> None:
+        super().__init__()
+        self.preferred_iface = preferred_iface
+
+    def run(self) -> None:
+        try:
+            net = ensure_direct_network(self.preferred_iface)
+            ok, detail = probe_direct_connectivity(net, host="vadamap.ec.iau.ir", port=443, timeout=4.5)
+            self.probed.emit(ok, detail)
+        except Exception as exc:
+            self.probed.emit(False, str(exc))
 
 
 class VadamapSearchWorker(QThread):
@@ -326,6 +342,14 @@ class AccountAutoState:
     pending_auto_login: bool = False
     login_status_text: str = ""
     log_entries: List[str] = field(default_factory=list)
+
+    # Rich live auto-join status for clear UI & failure notifications
+    auto_phase: str = "off"  # off | waiting | attempting | not_open | connected | failed
+    auto_status_text: str = ""
+    auto_last_error: str = ""
+    auto_attempt_count: int = 0
+    auto_notified_fail_key: str = ""
+    auto_notified_wait_key: str = ""
 
     # Concurrent per-account workers
     search_worker: Optional[VadamapSearchWorker] = None
@@ -653,6 +677,8 @@ class AutomationTabWidget(QWidget):
     delete_account_requested = Signal(str)                     # account_id
     settings_dirty = Signal()
     notify_requested = Signal(str, str)                        # title, body
+    auto_live_status_changed = Signal(str, dict)               # account_id, status_payload
+    toast_requested = Signal(str, str)                         # message, kind
 
     def __init__(
         self,
@@ -700,6 +726,7 @@ class AutomationTabWidget(QWidget):
         self._last_ui_minute_key: str = ""
         self._syncing: bool = False
         self._clock_worker: Optional[ClockSyncWorker] = None
+        self._probe_worker: Optional[DirectProbeWorker] = None
         self._overview_countdown_lbls: Dict[str, QLabel] = {}
         self._overview_dirty: bool = True
 
@@ -822,19 +849,35 @@ class AutomationTabWidget(QWidget):
         st.auto_enabled = flag
         if flag:
             st.next_join_retry_mono = 0.0
+            st.auto_attempt_count = 0
+            st.auto_last_error = ""
+            st.auto_notified_fail_key = ""
+            st.auto_notified_wait_key = ""
+            st.auto_phase = "waiting"
+            st.auto_status_text = "ورود خودکار روشن شد — در حال بررسی برنامه کلاسی..."
             self._log_for(account_id, "info", "ورود خودکار به کلاس‌ها فعال شد.")
         else:
+            st.auto_phase = "off"
+            st.auto_status_text = "ورود خودکار خاموش است."
+            st.auto_last_error = ""
             self._log_for(account_id, "warn", "ورود خودکار به کلاس‌ها متوقف شد.")
         if account_id == self._active_id:
             self._syncing = True
             try:
                 self.auto_enabled_chk.setChecked(flag)
+                if hasattr(self, "quick_auto_chk"):
+                    self.quick_auto_chk.setChecked(flag)
             finally:
                 self._syncing = False
         self._emit_dirty()
         self.account_state_changed.emit(account_id)
         self._update_status_badge()
+        self._emit_live_auto_status(account_id)
         self._tick_all_accounts(force_ui=True)
+        self.toast_requested.emit(
+            f"ورود خودکار برای «{st.label}» روشن و ذخیره شد" if flag else f"ورود خودکار برای «{st.label}» خاموش شد",
+            "success" if flag else "info",
+        )
 
     def collect_account_settings(self, account_id: str) -> Dict[str, Any]:
         if account_id == self._active_id:
@@ -968,6 +1011,51 @@ class AutomationTabWidget(QWidget):
         cl.addWidget(self.sync_clock_btn)
 
         cw.addWidget(clk_card)
+
+        # Always-visible Auto-Join Readiness & Live Status Card (removes confusion across sub-tabs)
+        self.auto_hero_card = self._make_card(self._get_theme, radius=13)
+        ahl = QVBoxLayout(self.auto_hero_card)
+        ahl.setContentsMargins(14, 10, 14, 10)
+        ahl.setSpacing(7)
+
+        ah_top = QHBoxLayout()
+        ah_top.setSpacing(8)
+        self.quick_auto_title = QLabel("ورود خودکار به کلاس‌ها")
+        self.quick_auto_title.setObjectName("CardTitle")
+        self.quick_auto_chk = self._make_toggle(self._get_theme)
+        self.quick_auto_chk.toggled.connect(self._on_auto_enabled_toggled)
+        self.vpn_probe_btn = QPushButton("تست اتصال بدون VPN")
+        self.vpn_probe_btn.setObjectName("GlassBtn")
+        self.vpn_probe_btn.setFixedHeight(26)
+        self.vpn_probe_btn.setToolTip("بررسی اتصال مستقیم کلاس‌ها به سرور دانشگاه حتی هنگام روشن بودن VPN")
+        self.vpn_probe_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.vpn_probe_btn.clicked.connect(self._run_direct_vpn_probe)
+        ah_top.addWidget(self.quick_auto_title)
+        ah_top.addStretch(1)
+        ah_top.addWidget(self.vpn_probe_btn)
+        ah_top.addWidget(self.quick_auto_chk)
+        ahl.addLayout(ah_top)
+
+        self.steps_strip_lbl = QLabel("")
+        self.steps_strip_lbl.setObjectName("MiniMeta")
+        self.steps_strip_lbl.setWordWrap(True)
+        ahl.addWidget(self.steps_strip_lbl)
+
+        ah_alert_row = QHBoxLayout()
+        ah_alert_row.setSpacing(8)
+        self.auto_live_banner = QLabel("")
+        self.auto_live_banner.setWordWrap(True)
+        self.hero_retry_btn = QPushButton("تلاش مجدد الان")
+        self.hero_retry_btn.setObjectName("GlassBtn")
+        self.hero_retry_btn.setFixedHeight(26)
+        self.hero_retry_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.hero_retry_btn.clicked.connect(lambda: self._retry_active_class_now(self._active_id))
+        self.hero_retry_btn.setVisible(False)
+        ah_alert_row.addWidget(self.auto_live_banner, 1)
+        ah_alert_row.addWidget(self.hero_retry_btn)
+        ahl.addLayout(ah_alert_row)
+
+        cw.addWidget(self.auto_hero_card)
         root.addWidget(clk_wrap)
 
         # Sub-pages
@@ -1263,6 +1351,11 @@ class AutomationTabWidget(QWidget):
         spins.addWidget(self.join_offset_mode, 1)
         spins.addWidget(self.retry_secs_spin, 1)
         al.addLayout(spins)
+
+        self.join_timing_hint_lbl = QLabel("")
+        self.join_timing_hint_lbl.setObjectName("MiniMeta")
+        self.join_timing_hint_lbl.setWordWrap(True)
+        al.addWidget(self.join_timing_hint_lbl)
 
         self.disconnect_on_end_chk = self._make_toggle(self._get_theme)
         self.disconnect_on_end_chk.toggled.connect(self._on_scheduler_pref_changed)
@@ -1686,6 +1779,7 @@ class AutomationTabWidget(QWidget):
             )
         self._sync_account_badge_header()
         self._update_status_badge()
+        self._update_auto_hero_card()
         self._rebuild_courses_ui()
         self._rebuild_day_cards_ui()
         self.weekly_widget.set_data(self._cur().courses, self._clock.now(), self._cur().last_active_ids)
@@ -1715,6 +1809,8 @@ class AutomationTabWidget(QWidget):
             self.password_edit.setText(st.password)
             self.remember_pw_chk.setChecked(st.remember_password)
             self.auto_enabled_chk.setChecked(st.auto_enabled)
+            if hasattr(self, "quick_auto_chk"):
+                self.quick_auto_chk.setChecked(st.auto_enabled)
             self.pre_join_spin.setValue(min(30, abs(st.pre_join_mins)))
             mode_idx = self.join_offset_mode.findData("late" if st.pre_join_mins < 0 else "early")
             if mode_idx >= 0:
@@ -1756,19 +1852,142 @@ class AutomationTabWidget(QWidget):
         finally:
             self._syncing = False
         self._sync_account_badge_header()
+        self._update_join_timing_hint()
+        self._update_auto_hero_card()
+
+    def _update_join_timing_hint(self) -> None:
+        if not hasattr(self, "join_timing_hint_lbl"):
+            return
+        mins = self._join_offset_minutes()
+        retry = self.retry_secs_spin.value()
+        if mins > 0:
+            desc = f"ورود خودکار {to_persian_digits(mins)} دقیقه قبل از ساعت شروع کلاس آغاز می‌شود"
+        elif mins < 0:
+            desc = f"ورود خودکار {to_persian_digits(abs(mins))} دقیقه بعد از ساعت شروع کلاس آغاز می‌شود"
+        else:
+            desc = "ورود خودکار دقیقاً سر ساعت شروع کلاس آغاز می‌شود"
+        self.join_timing_hint_lbl.setText(
+            f"📌 {desc} و اگر کلاس هنوز باز نشده باشد هر {to_persian_digits(retry)} ثانیه دوباره بررسی می‌کند."
+        )
+
+    def _run_direct_vpn_probe(self) -> None:
+        if self._probe_worker is not None and self._probe_worker.isRunning():
+            return
+        self.vpn_probe_btn.setEnabled(False)
+        self.vpn_probe_btn.setText("در حال تست...")
+        self._probe_worker = DirectProbeWorker(self._get_iface())
+        self._probe_worker.probed.connect(self._on_direct_vpn_probed)
+        self._probe_worker.finished.connect(self._cleanup_probe_worker)
+        self._probe_worker.start()
+
+    def _on_direct_vpn_probed(self, ok: bool, detail: str) -> None:
+        if ok:
+            self._log_for(self._active_id, "info", f"✓ تست بایپس VPN موفق: {detail}")
+            self.auto_live_banner.setText(f"✓ اتصال مستقیم بدون VPN برقرار است: {detail}")
+        else:
+            self._log_for(self._active_id, "error", f"✗ تست اتصال مستقیم ناموفق: {detail}")
+            self.auto_live_banner.setText(
+                f"⚠ اتصال مستقیم به دانشگاه برقرار نشد ({detail}). "
+                "اگر VPN دارید از تب «اتصال و تایمر» کارت شبکه فیزیکی (Wi-Fi/Ethernet) را بررسی کنید."
+            )
+            self.notify_requested.emit(
+                "خطای اتصال مستقیم دانشگاه",
+                f"اتصال مستقیم با سرور دانشگاه برقرار نشد: {detail[:120]}",
+            )
+
+    def _cleanup_probe_worker(self) -> None:
+        self.vpn_probe_btn.setEnabled(True)
+        self.vpn_probe_btn.setText("تست اتصال بدون VPN")
+        if self._probe_worker is not None:
+            self._probe_worker.deleteLater()
+            self._probe_worker = None
+
+    def _emit_live_auto_status(self, account_id: str) -> None:
+        st = self._accounts.get(account_id)
+        if st is None:
+            return
+        retry_rem = max(0, int(round(st.next_join_retry_mono - time.monotonic()))) if st.next_join_retry_mono > 0 else 0
+        payload = {
+            "account_id": account_id,
+            "label": st.label,
+            "enabled": st.auto_enabled,
+            "phase": st.auto_phase,
+            "text": st.auto_status_text,
+            "error": st.auto_last_error,
+            "attempts": st.auto_attempt_count,
+            "retry_secs": retry_rem,
+            "course_title": st.active_auto_title,
+        }
+        self.auto_live_status_changed.emit(account_id, payload)
+
+    def notify_connection_failed(self, account_id: str, reason: str) -> None:
+        """Called by main window when an auto-joined Adobe Connect room fails to connect."""
+        st = self._accounts.get(account_id)
+        if st is None or not st.auto_enabled:
+            return
+        if not st.active_auto_occ_key:
+            return
+        title = st.active_auto_title or "کلاس"
+        # Release active_auto_occ_key so scheduler will fetch a fresh Vadana session URL on next retry!
+        st.active_auto_occ_key = ""
+        st.auto_phase = "failed"
+        st.auto_last_error = reason.strip() or "اتصال به اتاق ادوبی کانکت برقرار نشد"
+        st.auto_status_text = f"اتصال به «{title}» ناموفق بود: {st.auto_last_error}"
+        st.next_join_retry_mono = time.monotonic() + float(st.retry_secs)
+        self._log_for(account_id, "error", f"✗ {st.auto_status_text} — دریافت مجدد لینک تا {st.retry_secs} ثانیه دیگر.")
+        fail_key = f"wsfail|{title}|{st.auto_last_error[:40]}"
+        if st.auto_notified_fail_key != fail_key:
+            st.auto_notified_fail_key = fail_key
+            self.notify_requested.emit(
+                f"خطای ورود خودکار ({st.label})",
+                f"اتصال به «{title}» ناموفق بود: {st.auto_last_error[:130]}",
+            )
+        self._update_status_badge()
+        self._update_auto_hero_card()
+        self._emit_live_auto_status(account_id)
 
     def _on_form_field_changed(self, *_: Any) -> None:
         if self._syncing:
             return
+        sender = self.sender()
         self._flush_ui_to_active_account()
         self._emit_dirty()
+        if sender is self.remember_pw_chk:
+            on = self.remember_pw_chk.isChecked()
+            self.toast_requested.emit(
+                "ذخیره امن رمز عبور وادانا فعال شد" if on else "ذخیره رمز عبور وادانا غیرفعال شد",
+                "success" if on else "info",
+            )
 
     def _on_scheduler_pref_changed(self, *_: Any) -> None:
         if self._syncing:
             return
+        sender = self.sender()
         self._flush_ui_to_active_account()
+        self._update_join_timing_hint()
         self._emit_dirty()
         self._tick_all_accounts(force_ui=True)
+        if sender is self.disconnect_on_end_chk:
+            on = self.disconnect_on_end_chk.isChecked()
+            self.toast_requested.emit(
+                "قطع اتصال خودکار در پایان کلاس فعال شد" if on else "قطع اتصال خودکار در پایان کلاس غیرفعال شد",
+                "success" if on else "info",
+            )
+        elif sender is self.switch_to_chat_chk:
+            on = self.switch_to_chat_chk.isChecked()
+            self.toast_requested.emit(
+                "انتقال خودکار به تب چت زنده فعال شد" if on else "انتقال خودکار به تب چت زنده غیرفعال شد",
+                "success" if on else "info",
+            )
+        elif sender is self.login_on_startup_chk:
+            on = self.login_on_startup_chk.isChecked()
+            self.toast_requested.emit(
+                "بروزرسانی خودکار دروس هنگام اجرا فعال شد" if on else "بروزرسانی خودکار دروس هنگام اجرا غیرفعال شد",
+                "success" if on else "info",
+            )
+        elif sender is self.join_offset_mode:
+            mode_txt = "زودتر از شروع" if self.join_offset_mode.currentData() == "early" else "دیرتر از شروع"
+            self.toast_requested.emit(f"زمان ورود روی «{mode_txt}» ذخیره شد", "success")
 
     def _join_offset_minutes(self) -> int:
         val = self.pre_join_spin.value()
@@ -2127,7 +2346,8 @@ class AutomationTabWidget(QWidget):
         st.student_name = student_name
         st.courses = list(courses)
         greet = f"خوش اومدی {student_name}!" if student_name else "ورود موفق"
-        self._set_login_status(account_id, f"✓ {greet}  •  {len(courses)} درس بارگذاری شد  •  {adapter_label}")
+        hint = " — برای ورود خودکار سر وقت، کلید «ورود خودکار» در بالای صفحه را روشن کنید." if (courses and not st.auto_enabled) else ""
+        self._set_login_status(account_id, f"✓ {greet}  •  {len(courses)} درس بارگذاری شد  •  {adapter_label}{hint}")
         self._log_for(account_id, "info", f"{greet} — {len(courses)} درس و برنامه کلاسی دریافت شد ({adapter_label}).")
         if account_id == self._active_id:
             self.logout_btn.setVisible(True)
@@ -2551,6 +2771,82 @@ class AutomationTabWidget(QWidget):
             self.next_class_banner.setText(f"ابتدا از تب «ورود و دروس» با حساب «{st.label}» وارد وادانا شوید.")
 
         self._update_status_badge(active_occs)
+        self._update_auto_hero_card(active_occs, next_occ)
+
+    def _update_auto_hero_card(
+        self,
+        active_occs: Optional[List[ActiveOccurrence]] = None,
+        next_occ: Optional[ActiveOccurrence] = None,
+    ) -> None:
+        if not hasattr(self, "auto_live_banner"):
+            return
+        t = self._get_theme()
+        st = self._cur()
+        now = self._clock.now()
+        if active_occs is None and next_occ is None:
+            active_occs, next_occ = evaluate_schedule(st.courses, now, st.pre_join_mins)
+
+        logged_ok = bool((st.vadana_client and st.vadana_client.logged_in) or (st.student_id.strip() and st.selected_term_url))
+        courses_ok = len(st.courses) > 0
+        auto_ok = st.auto_enabled
+        s1 = "✓ ۱. ورود وادانا" if logged_ok else "○ ۱. ورود وادانا"
+        s2 = f"✓ ۲. برنامه ({to_persian_digits(len(st.courses))} درس)" if courses_ok else "○ ۲. دریافت دروس"
+        s3 = "✓ ۳. ورود خودکار روشن" if auto_ok else "○ ۳. ورود خودکار خاموش"
+        self.steps_strip_lbl.setText(f"{s1}   ←   {s2}   ←   {s3}")
+
+        retry_rem = max(0, int(round(st.next_join_retry_mono - time.monotonic()))) if st.next_join_retry_mono > 0 else 0
+        phase = st.auto_phase
+        show_retry = False
+        bg, brd, fg = t["input_bg"], t["input_border"], t["text_sec"]
+        msg = ""
+
+        if not auto_ok:
+            if not courses_ok:
+                msg = "ابتدا وارد وادانا شوید تا برنامه هفتگی دریافت شود، سپس کلید «ورود خودکار» بالا را روشن کنید."
+            else:
+                msg = "ورود خودکار خاموش است. برای ورود خودکار سر وقت کلاس‌ها، کلید بالا را روشن کنید."
+        elif st.active_auto_occ_key and self._is_chat_active(st.account_id):
+            bg, brd, fg = t["accent_bg"], t["accent_border"], t["accent_soft"]
+            msg = f"✓ متصل به کلاس «{st.active_auto_title}» (ورود خودکار فعال است)"
+        elif phase == "attempting" or (st.join_worker is not None and st.join_worker.isRunning()):
+            bg, brd, fg = t["warn_bg"], t["warn_border"], t["warn"]
+            msg = st.auto_status_text or f"در حال تلاش برای دریافت لینک و ورود به کلاس (تلاش {to_persian_digits(max(1, st.auto_attempt_count))})..."
+        elif phase == "failed":
+            bg, brd, fg = t["danger_bg"], t["danger_border"], t["danger_soft"]
+            retry_note = f"  •  تلاش مجدد تا {to_persian_digits(retry_rem)}ث" if retry_rem > 0 else ""
+            msg = f"✗ ناموفق: {st.auto_last_error or st.auto_status_text}{retry_note}"
+            show_retry = bool(active_occs)
+        elif phase == "not_open":
+            bg, brd, fg = t["warn_bg"], t["warn_border"], t["warn"]
+            retry_note = f" (بررسی بعدی تا {to_persian_digits(retry_rem)} ثانیه دیگر)" if retry_rem > 0 else ""
+            msg = f"⏳ {st.auto_status_text or 'کلاس هنوز توسط استاد باز نشده است'}{retry_note}"
+            show_retry = bool(active_occs)
+        elif active_occs:
+            cur = active_occs[0]
+            occ_key = f"{cur.course.course_id}|{cur.start_dt.isoformat()}"
+            if occ_key in st.skipped_occ_keys:
+                bg, brd, fg = t["btn_bg"], t["btn_border"], t["text_muted"]
+                msg = f"ورود خودکار برای کلاس جاری «{cur.course.title}» موقتاً متوقف شده است."
+                show_retry = True
+            else:
+                bg, brd, fg = t["warn_bg"], t["warn_border"], t["warn"]
+                msg = f"کلاس فعال الان: «{cur.course.title}» — آماده اتصال خودکار"
+                show_retry = True
+        elif next_occ:
+            rem = max(0.0, (next_occ.start_dt - now).total_seconds())
+            bg, brd, fg = t["accent_bg"], t["accent_border"], t["accent_soft"]
+            msg = f"● آماده — کلاس بعدی: «{next_occ.course.title}» ({next_occ.slot.display_fa}) تا {format_countdown(rem)} دیگر"
+        else:
+            msg = "ورود خودکار روشن است اما کلاس زمان‌بندی‌شده‌ای در برنامه دروس ثبت نشده است."
+
+        self.auto_live_banner.setText(msg)
+        self.auto_live_banner.setStyleSheet(
+            f"background-color: {bg}; border: 1px solid {brd}; border-radius: 9px; "
+            f"padding: 7px 10px; font-size: 11.5px; font-weight: 600; color: {fg};"
+        )
+        self.hero_retry_btn.setVisible(show_retry)
+        if st.account_id == self._active_id:
+            self._emit_live_auto_status(st.account_id)
 
     def _update_status_badge(self, active_occs: Optional[List[ActiveOccurrence]] = None) -> None:
         t = self._get_theme()
@@ -2561,6 +2857,10 @@ class AutomationTabWidget(QWidget):
             state, label, col, bg, brd = "idle", "متوقف", t["text_muted"], t["btn_bg"], t["btn_border"]
         elif st.active_auto_occ_key and self._is_chat_active(st.account_id):
             state, label, col, bg, brd = "in_class", "در کلاس", t["accent_soft"], t["accent_bg"], t["accent_border"]
+        elif st.auto_phase == "failed":
+            state, label, col, bg, brd = "error", "خطا در ورود", t["danger_soft"], t["danger_bg"], t["danger_border"]
+        elif st.auto_phase == "not_open":
+            state, label, col, bg, brd = "waiting_open", "منتظر استاد", t["warn"], t["warn_bg"], t["warn_border"]
         elif has_active:
             state, label, col, bg, brd = "joining", "در حال ورود", t["warn"], t["warn_bg"], t["warn_border"]
         else:
@@ -2638,7 +2938,15 @@ class AutomationTabWidget(QWidget):
             return
         if account_id == self._active_id:
             self._flush_ui_to_active_account()
-        self._log_for(account_id, "info", f"در حال دریافت لینک Adobe Connect برای «{course.title}»...")
+        st.auto_attempt_count += 1
+        st.auto_phase = "attempting"
+        st.active_auto_title = course.title
+        st.auto_status_text = f"در حال دریافت لینک و ورود به «{course.title}» (تلاش {to_persian_digits(st.auto_attempt_count)})..."
+        self._log_for(account_id, "info", f"در حال دریافت لینک Adobe Connect برای «{course.title}» (تلاش {st.auto_attempt_count})...")
+        if account_id == self._active_id:
+            self._update_status_badge()
+            self._update_auto_hero_card()
+        self._emit_live_auto_status(account_id)
         w = VadanaJoinWorker(
             account_id=account_id,
             client=st.vadana_client,
@@ -2689,6 +2997,12 @@ class AutomationTabWidget(QWidget):
             st.active_auto_occ_key = occ_key if end_dt is not None else ""
             st.active_auto_title = course_title
             st.active_auto_end_dt = end_dt
+            st.auto_phase = "connected"
+            st.auto_last_error = ""
+            st.auto_attempt_count = 0
+            st.auto_notified_fail_key = ""
+            st.auto_notified_wait_key = ""
+            st.auto_status_text = f"لینک «{course_title}» دریافت شد؛ در حال اتصال به چت زنده..."
             self._log_for(account_id, "info", f"✓ لینک کلاس «{course_title}» دریافت شد؛ در حال اتصال به چت زنده...")
             self.notify_requested.emit(
                 f"ورود خودکار ({st.label})",
@@ -2696,25 +3010,68 @@ class AutomationTabWidget(QWidget):
             )
             self.join_class_requested.emit(account_id, adobe_url, course_title, occ_key, end_dt)
             self._update_status_badge()
+            self._update_auto_hero_card()
+            self._emit_live_auto_status(account_id)
             self.account_state_changed.emit(account_id)
             if self._sub_pages.currentIndex() == 3:
                 self.refresh_all_accounts_overview()
         elif status == "not_open":
+            st.auto_phase = "not_open"
+            st.auto_last_error = ""
+            st.auto_status_text = f"کلاس «{course_title}» هنوز توسط استاد باز نشده است (تلاش {to_persian_digits(st.auto_attempt_count)})"
             self._log_for(
                 account_id,
                 "warn",
                 f"کلاس «{course_title}» هنوز توسط استاد/سامانه باز نشده است. تلاش مجدد تا {st.retry_secs} ثانیه دیگر...",
             )
+            wait_key = f"wait|{occ_key}"
+            if st.auto_notified_wait_key != wait_key:
+                st.auto_notified_wait_key = wait_key
+                self.notify_requested.emit(
+                    f"در انتظار شروع کلاس ({st.label})",
+                    f"کلاس «{course_title}» هنوز باز نشده است؛ برنامه هر {to_persian_digits(st.retry_secs)} ثانیه مجدداً بررسی می‌کند.",
+                )
+            self._update_status_badge()
+            self._update_auto_hero_card()
+            self._emit_live_auto_status(account_id)
         elif status == "need_login":
-            self._log_for(account_id, "warn", error_msg or "ابتدا وارد وادانا شوید.")
+            st.auto_phase = "failed"
+            st.auto_last_error = error_msg or "نشست وادانا فعال نیست؛ ابتدا با ذخیره رمز وارد وادانا شوید."
+            st.auto_status_text = st.auto_last_error
+            self._log_for(account_id, "warn", st.auto_last_error)
+            fail_key = f"need_login|{occ_key}"
+            if st.auto_notified_fail_key != fail_key:
+                st.auto_notified_fail_key = fail_key
+                self.notify_requested.emit(
+                    f"ورود خودکار ناموفق ({st.label})",
+                    f"برای ورود خودکار به «{course_title}» لازم است ابتدا وارد حساب وادانا شوید.",
+                )
+            self._update_status_badge()
+            self._update_auto_hero_card()
+            self._emit_live_auto_status(account_id)
         else:
-            self._log_for(account_id, "error", f"خطا در دریافت لینک «{course_title}»: {error_msg or status}")
+            st.auto_phase = "failed"
+            st.auto_last_error = error_msg or status or "خطای نامشخص اتصال"
+            st.auto_status_text = f"ورود به «{course_title}» ناموفق بود: {st.auto_last_error}"
+            self._log_for(account_id, "error", f"خطا در دریافت لینک «{course_title}»: {st.auto_last_error}")
+            fail_key = f"err|{occ_key}|{st.auto_last_error[:40]}"
+            if st.auto_notified_fail_key != fail_key:
+                st.auto_notified_fail_key = fail_key
+                self.notify_requested.emit(
+                    f"ورود خودکار ناموفق ({st.label})",
+                    f"اتصال به «{course_title}» انجام نشد: {st.auto_last_error[:130]}",
+                )
+            self._update_status_badge()
+            self._update_auto_hero_card()
+            self._emit_live_auto_status(account_id)
 
     def shutdown(self) -> None:
         """Stop timers and wait cleanly for all accounts' background workers."""
         self._tick_timer.stop()
         if self._clock_worker is not None and self._clock_worker.isRunning():
             self._clock_worker.wait(1500)
+        if self._probe_worker is not None and self._probe_worker.isRunning():
+            self._probe_worker.wait(1500)
         for st in self._accounts.values():
             for w in (st.search_worker, st.login_worker, st.refresh_worker, st.join_worker):
                 if w is not None and w.isRunning():

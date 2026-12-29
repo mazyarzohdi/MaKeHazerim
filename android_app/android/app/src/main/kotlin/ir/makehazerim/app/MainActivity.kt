@@ -53,6 +53,7 @@ class MainActivity : FlutterActivity() {
 
     private lateinit var vault: SecureVault
     private lateinit var vpnInspector: NetworkVpnInspector
+    private lateinit var directBypassProxy: DirectBypassProxy
     private lateinit var audioBridge: AudioBridge
     private lateinit var classMediaBridge: ClassMediaBridge
     private val mediaPdfExecutor = Executors.newSingleThreadExecutor()
@@ -65,6 +66,7 @@ class MainActivity : FlutterActivity() {
         super.configureFlutterEngine(flutterEngine)
         vault = SecureVault(applicationContext)
         vpnInspector = NetworkVpnInspector(applicationContext)
+        directBypassProxy = DirectBypassProxy(applicationContext).also { it.start() }
         audioBridge = AudioBridge(applicationContext) { chunk ->
             try {
                 micEventSink?.success(chunk)
@@ -263,6 +265,27 @@ class MainActivity : FlutterActivity() {
             }
 
             "getNetworkVpnStatus" -> result.success(vpnInspector.inspect())
+
+            "getDirectBypassConfig" -> result.success(directBypassProxy.getConfig())
+
+            "probeDirectBypass" -> {
+                val targetHost = call.argument<String>("host") ?: "vadamap.ec.iau.ir"
+                val targetPort = call.argument<Int>("port") ?: 443
+                mediaPdfExecutor.execute {
+                    val res = directBypassProxy.probeBypass(targetHost, targetPort)
+                    mainHandler.post { result.success(res) }
+                }
+            }
+
+            "openVpnSettings" -> {
+                try {
+                    startActivity(Intent(Settings.ACTION_VPN_SETTINGS))
+                    result.success(true)
+                } catch (_: Throwable) {
+                    openAppSettings()
+                    result.success(false)
+                }
+            }
 
             "secureWrite" -> {
                 val key = call.argument<String>("key") ?: ""
@@ -649,6 +672,9 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
+        if (::directBypassProxy.isInitialized) {
+            directBypassProxy.dispose()
+        }
         audioBridge.dispose()
         if (::classMediaBridge.isInitialized) {
             classMediaBridge.dispose()

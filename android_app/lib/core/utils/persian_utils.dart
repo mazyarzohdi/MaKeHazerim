@@ -1,7 +1,7 @@
 import 'dart:convert';
 
 const String appNameFa = 'ما که حاضریم';
-const String appVersion = '0.1.1';
+const String appVersion = '0.1.2';
 
 const List<String> weekdayNamesFa = <String>[
   'شنبه',
@@ -68,9 +68,20 @@ const Map<String, String> _chatNormMap = <String, String>{
   'ئ': 'ی',
   'ك': 'ک',
   'ة': 'ه',
+  'أ': 'ا',
+  'إ': 'ا',
+  'آ': 'ا',
+  '\u200c': ' ',
   '\u200b': '',
   '\ufeff': '',
 };
+
+final RegExp _arabicDiacriticsRe = RegExp(r'[\u064B-\u065F\u0670\u0640]');
+final RegExp _edgePunctRe = RegExp(
+  r'''^[\s!.,،؛;:?؟…\-_*~"'`()\[\]{}«»]+|[\s!.,،؛;:?؟…\-_*~"'`()\[\]{}«»]+$''',
+);
+final RegExp _stretchAnyRe = RegExp(r'(.)\1{2,}');
+final RegExp _persianEndStretchRe = RegExp(r'([\u0621-\u06FF])\1+(?=\s|$)');
 
 final RegExp _persianCharRe = RegExp(r'[\u0600-\u06FF]');
 final RegExp _latinCharRe = RegExp(r'[A-Za-z]');
@@ -109,12 +120,19 @@ String normalizeFa(String text) {
 String compactFa(String text) => normalizeFa(text).replaceAll(' ', '');
 
 String normalizeChatText(String text) {
+  final ascii = toAsciiDigits(text);
   final sb = StringBuffer();
-  for (var i = 0; i < text.length; i++) {
-    final ch = text[i];
+  for (var i = 0; i < ascii.length; i++) {
+    final ch = ascii[i];
     sb.write(_chatNormMap[ch] ?? ch);
   }
-  return sb.toString().trim().toLowerCase().replaceAll(_multiSpaceRe, ' ');
+  var cleaned = sb.toString().replaceAll(_arabicDiacriticsRe, '');
+  // Full English case-insensitivity (Present == present == PRESENT)
+  cleaned = cleaned.toLowerCase().replaceAll(_multiSpaceRe, ' ').trim();
+  cleaned = cleaned.replaceAll(_edgePunctRe, '').trim();
+  cleaned = cleaned.replaceAllMapped(_stretchAnyRe, (m) => m.group(1) ?? '');
+  cleaned = cleaned.replaceAllMapped(_persianEndStretchRe, (m) => m.group(1) ?? '');
+  return cleaned.replaceAll(_multiSpaceRe, ' ').trim();
 }
 
 String stripImgTags(String text) => text.replaceAll(_imgTagRe, '').trim();

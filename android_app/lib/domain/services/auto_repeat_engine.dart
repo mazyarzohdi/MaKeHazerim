@@ -19,8 +19,9 @@ class RepeatDetector {
   double cooldownSeconds;
   bool distinctUsers;
 
-  final Map<String, List<({double ts, String sender})>> _hits = {};
+  final Map<String, List<({double ts, String sender, String raw})>> _hits = {};
   double? _lastSentAt;
+  Map<String, dynamic> lastStatus = <String, dynamic>{};
 
   void configure({
     required bool enabled,
@@ -39,6 +40,25 @@ class RepeatDetector {
   void reset() {
     _hits.clear();
     _lastSentAt = null;
+    lastStatus = <String, dynamic>{};
+  }
+
+  double cooldownRemaining({double? nowSeconds}) {
+    if (_lastSentAt == null || cooldownSeconds <= 0) return 0.0;
+    final ts = nowSeconds ?? (DateTime.now().millisecondsSinceEpoch / 1000.0);
+    final rem = cooldownSeconds - (ts - _lastSentAt!);
+    return rem > 0 ? rem : 0.0;
+  }
+
+  static String _pickBestReplyText(List<({double ts, String sender, String raw})> entries) {
+    final candidates = entries.map((e) => e.raw).where((r) => r.isNotEmpty).toList();
+    if (candidates.isEmpty) return '';
+    candidates.sort((a, b) {
+      final lenCmp = a.length.compareTo(b.length);
+      return lenCmp != 0 ? lenCmp : a.compareTo(b);
+    });
+    final best = candidates.first;
+    return best.length > 1024 ? best.substring(0, 1024) : best;
   }
 
   /// Record a live public message. Returns the clean text to auto-send if threshold is hit.
@@ -48,23 +68,37 @@ class RepeatDetector {
     required String senderKey,
     double? nowSeconds,
   }) {
-    if (!enabled) return null;
+    if (!enabled) {
+      lastStatus = <String, dynamic>{'state': 'disabled'};
+      return null;
+    }
     final clean = rawText.trim();
     if (clean.isEmpty) return null;
     final norm = normalizeChatText(clean);
     if (norm.isEmpty) return null;
 
     final ts = nowSeconds ?? (DateTime.now().millisecondsSinceEpoch / 1000.0);
-    if (_lastSentAt != null && (ts - _lastSentAt!) < cooldownSeconds) {
+    final rem = cooldownRemaining(nowSeconds: ts);
+    if (rem > 0.0) {
+      lastStatus = <String, dynamic>{
+        'state': 'cooldown',
+        'text': clean.length > 60 ? clean.substring(0, 60) : clean,
+        'cooldown_remaining': rem.round(),
+      };
       return null;
     }
 
     final bucket = '$podId|$norm';
     final cutoff = ts - windowSeconds;
-    final existing = (_hits[bucket] ?? const <({double ts, String sender})>[])
+    final existing = (_hits[bucket] ?? const <({double ts, String sender, String raw})>[])
         .where((e) => e.ts >= cutoff)
         .toList();
-    existing.add((ts: ts, sender: senderKey.isEmpty ? 'unknown' : senderKey));
+    final sKey = senderKey.trim().toLowerCase();
+    existing.add((
+      ts: ts,
+      sender: sKey.isEmpty ? 'anon_${existing.length}' : sKey,
+      raw: clean,
+    ));
     _hits[bucket] = existing;
 
     final count = distinctUsers
@@ -72,10 +106,26 @@ class RepeatDetector {
         : existing.length;
 
     if (count >= threshold) {
+      final reply = _pickBestReplyText(existing);
       _hits.clear();
       _lastSentAt = ts;
-      return clean.length > 1024 ? clean.substring(0, 1024) : clean;
+      lastStatus = <String, dynamic>{
+        'state': 'sent',
+        'text': reply.length > 60 ? reply.substring(0, 60) : reply,
+        'count': count,
+        'threshold': threshold,
+        'cooldown_remaining': cooldownSeconds.round(),
+      };
+      return reply.isNotEmpty ? reply : (clean.length > 1024 ? clean.substring(0, 1024) : clean);
     }
+
+    lastStatus = <String, dynamic>{
+      'state': 'counting',
+      'text': clean.length > 60 ? clean.substring(0, 60) : clean,
+      'count': count,
+      'threshold': threshold,
+      'cooldown_remaining': 0,
+    };
     return null;
   }
 }

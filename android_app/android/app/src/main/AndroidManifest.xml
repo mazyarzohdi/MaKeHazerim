@@ -1,8 +1,9 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- Network & VPN status -->
+    <!-- Network & VPN status / Direct physical network binding -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
 
     <!-- Background persistence, battery exemption, exact alarms & boot recovery -->
     <uses-permission android:name="android.permission.WAKE_LOCK" />

@@ -92,6 +92,7 @@ IP_UNICAST_IF = 31
 # Virtual / VPN / tunnel adapter keywords to exclude during auto-detection
 VIRTUAL_ADAPTER_KEYWORDS = (
     "happ",
+    "hiddify",
     "xray",
     "sing-box",
     "singbox",
@@ -101,6 +102,7 @@ VIRTUAL_ADAPTER_KEYWORDS = (
     "tap-windows",
     "tap ",
     "tun",
+    "utun",
     "vpn",
     "virtualbox",
     "vmware",
@@ -121,9 +123,41 @@ VIRTUAL_ADAPTER_KEYWORDS = (
     "cloudflare",
     "outline",
     "clash",
+    "flclash",
+    "mihomo",
+    "metacube",
+    "karing",
     "v2ray",
+    "v2box",
     "nekobox",
     "nekoray",
+    "throne",
+    "shadowsocks",
+    "amnezia",
+    "oblivion",
+    "mahsa",
+    "biubiu",
+    "npv",
+    "napsternet",
+    "psiphon",
+    "lantern",
+    "surfshark",
+    "mullvad",
+    "windscribe",
+    "cyberghost",
+    "expressvpn",
+    "softether",
+    "radmin",
+    "hamachi",
+    "fortinet",
+    "fortissl",
+    "globalprotect",
+    "palo alto",
+    "pulse",
+    "wan miniport",
+    "sstp",
+    "l2tp",
+    "pptp",
 )
 
 FALLBACK_DNS_SERVERS = ("178.22.122.100", "185.51.200.2", "1.1.1.1", "8.8.8.8")
@@ -145,9 +179,21 @@ _PERSIAN_NORM_MAP = str.maketrans({
     "ئ": "ی",
     "ك": "ک",
     "ة": "ه",
+    "أ": "ا",
+    "إ": "ا",
+    "آ": "ا",
+    "\u200c": " ",
     "\u200b": "",
     "\ufeff": "",
+    "۰": "0", "۱": "1", "۲": "2", "۳": "3", "۴": "4",
+    "۵": "5", "۶": "6", "۷": "7", "۸": "8", "۹": "9",
+    "٠": "0", "١": "1", "٢": "2", "٣": "3", "٤": "4",
+    "٥": "5", "٦": "6", "٧": "7", "٨": "8", "٩": "9",
 })
+_ARABIC_DIACRITICS_RE = re.compile(r"[\u064b-\u065f\u0670\u0640]")
+_EDGE_PUNCT_RE = re.compile(r"^[\s!.,،؛;:?؟…\-_*~\"'`()\[\]{}«»]+|[\s!.,،؛;:?؟…\-_*~\"'`()\[\]{}«»]+$")
+_STRETCH_ANY_RE = re.compile(r"(.)\1{2,}", re.UNICODE)
+_PERSIAN_END_STRETCH_RE = re.compile(r"([\u0621-\u06ff])\1+(?=\s|$)")
 
 
 def make_session_hash(host: str, path: str, session: str) -> str:
@@ -183,9 +229,15 @@ def format_countdown(seconds: float) -> str:
 
 
 def normalize_chat_text(text: str) -> str:
-    """Normalize whitespace and Arabic/Persian character variants for repeat matching."""
-    cleaned = text.translate(_PERSIAN_NORM_MAP).strip().lower()
-    cleaned = re.sub(r"\s+", " ", cleaned)
+    """Normalize Persian/Arabic variants, English case, digits, punctuation, and stretching for repeat matching."""
+    cleaned = (text or "").translate(_PERSIAN_NORM_MAP)
+    cleaned = _ARABIC_DIACRITICS_RE.sub("", cleaned)
+    cleaned = cleaned.casefold()
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    cleaned = _EDGE_PUNCT_RE.sub("", cleaned).strip()
+    cleaned = _STRETCH_ANY_RE.sub(r"\1", cleaned)
+    cleaned = _PERSIAN_END_STRETCH_RE.sub(r"\1", cleaned)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
     return cleaned
 
 
@@ -205,10 +257,11 @@ class RepeatDetector:
         self.window_seconds = max(5.0, float(window_seconds))
         self.cooldown_seconds = max(0.0, float(cooldown_seconds))
         self.distinct_users = bool(distinct_users)
-        # (pod_id, norm_text) -> list of (timestamp, sender_key)
-        self._hits: Dict[Tuple[str, str], List[Tuple[float, str]]] = {}
+        # (pod_id, norm_text) -> list of (timestamp, sender_key, clean_raw_text)
+        self._hits: Dict[Tuple[str, str], List[Tuple[float, str, str]]] = {}
         # Global timestamp of the last auto-sent message (blocks all auto-sends during cooldown)
         self._last_sent_at: Optional[float] = None
+        self.last_status: Dict[str, Any] = {}
 
     def configure(
         self,
@@ -227,6 +280,24 @@ class RepeatDetector:
     def reset(self) -> None:
         self._hits.clear()
         self._last_sent_at = None
+        self.last_status = {}
+
+    def cooldown_remaining(self, now: Optional[float] = None) -> float:
+        if self._last_sent_at is None or self.cooldown_seconds <= 0:
+            return 0.0
+        ts = time.time() if now is None else now
+        rem = self.cooldown_seconds - (ts - self._last_sent_at)
+        return max(0.0, rem)
+
+    @staticmethod
+    def _pick_best_reply_text(entries: List[Tuple[float, str, str]]) -> str:
+        """Choose the cleanest natural variant among matched messages to send."""
+        candidates = [raw for (_t, _s, raw) in entries if raw]
+        if not candidates:
+            return ""
+        # Prefer shortest non-stretched clean version (e.g. 'سلام' over 'سلاااام!!!')
+        candidates.sort(key=lambda s: (len(s), s))
+        return candidates[0][:1024]
 
     def record(
         self,
@@ -237,6 +308,7 @@ class RepeatDetector:
     ) -> Optional[str]:
         """Record a live public message. Returns the clean message text to send if threshold is hit."""
         if not self.enabled:
+            self.last_status = {"state": "disabled"}
             return None
 
         clean_text = raw_text.strip()
@@ -250,24 +322,47 @@ class RepeatDetector:
         bucket = (str(pod_id), norm)
 
         # Global cooldown: block both repeated and different messages after any auto-send
-        if self._last_sent_at is not None and (ts - self._last_sent_at) < self.cooldown_seconds:
+        rem = self.cooldown_remaining(ts)
+        if rem > 0.0:
+            self.last_status = {
+                "state": "cooldown",
+                "text": clean_text[:60],
+                "cooldown_remaining": int(round(rem)),
+            }
             return None
 
         # Prune expired hits
         cutoff = ts - self.window_seconds
-        entries = [(t, s) for (t, s) in self._hits.get(bucket, []) if t >= cutoff]
-        entries.append((ts, sender_key or "unknown"))
+        entries = [(t, s, r) for (t, s, r) in self._hits.get(bucket, []) if t >= cutoff]
+        s_key = (sender_key or "").strip().casefold() or f"anon_{len(entries)}"
+        entries.append((ts, s_key, clean_text))
         self._hits[bucket] = entries
 
         if self.distinct_users:
-            count = len({s for (_t, s) in entries})
+            count = len({s for (_t, s, _r) in entries})
         else:
             count = len(entries)
 
         if count >= self.threshold:
+            reply_text = self._pick_best_reply_text(entries) or clean_text[:1024]
             self._hits.clear()
             self._last_sent_at = ts
-            return clean_text[:1024]
+            self.last_status = {
+                "state": "sent",
+                "text": reply_text[:60],
+                "count": count,
+                "threshold": self.threshold,
+                "cooldown_remaining": int(round(self.cooldown_seconds)),
+            }
+            return reply_text
+
+        self.last_status = {
+            "state": "counting",
+            "text": clean_text[:60],
+            "count": count,
+            "threshold": self.threshold,
+            "cooldown_remaining": 0,
+        }
         return None
 
 
@@ -388,6 +483,10 @@ class DirectNetworkConfig:
             offset += rdlength
         return None
 
+    @staticmethod
+    def _is_bogus_vpn_ip(ip: str) -> bool:
+        return (not ip) or ip.startswith(("198.18.", "198.19.", "127.", "0.", "169.254."))
+
     def resolve(self, hostname: str) -> str:
         # Already an IPv4 address?
         try:
@@ -400,24 +499,27 @@ class DirectNetworkConfig:
         if cached and time.time() < cached[1]:
             return cached[0]
 
-        # Fast path: use OS DNS first, verify it is not a VPN fake-IP (198.18.0.0/15)
+        # When VPN bypass is enabled, query DNS directly over the physical interface FIRST
+        # so VPN FakeIP / hijacked DNS servers can never poison or stall resolution.
+        if self.enabled:
+            raw_servers = [s for s in self.dns_servers if s and not self._is_bogus_vpn_ip(s)]
+            servers = list(dict.fromkeys(raw_servers + list(FALLBACK_DNS_SERVERS)))
+            for server in servers:
+                ip = self._dns_query_udp(hostname, server, timeout=1.2)
+                if ip and not self._is_bogus_vpn_ip(ip):
+                    self._dns_cache[hostname] = (ip, time.time() + 180)
+                    return ip
+
+        # Fallback to OS DNS (still reject VPN FakeIP 198.18.0.0/15 and loopback)
         try:
             sys_ip = socket.gethostbyname(hostname)
-            if sys_ip and not sys_ip.startswith(("198.18.", "198.19.", "127.")):
+            if sys_ip and not self._is_bogus_vpn_ip(sys_ip):
                 self._dns_cache[hostname] = (sys_ip, time.time() + 180)
                 return sys_ip
         except OSError:
             sys_ip = ""
 
-        if self.enabled:
-            servers = list(dict.fromkeys(self.dns_servers + list(FALLBACK_DNS_SERVERS)))
-            for server in servers:
-                ip = self._dns_query_udp(hostname, server, timeout=1.0)
-                if ip and not ip.startswith(("198.18.", "198.19.", "127.")):
-                    self._dns_cache[hostname] = (ip, time.time() + 180)
-                    return ip
-
-        if sys_ip:
+        if sys_ip and not self.enabled:
             return sys_ip
         raise socket.gaierror(f"Could not resolve hostname: {hostname}")
 
@@ -547,6 +649,20 @@ def detect_physical_interface(preferred_name: Optional[str] = None) -> DirectNet
         raise RuntimeError(f"Could not find a physical non-VPN adapter. Active adapters: {available}")
 
     physical.sort(key=lambda c: c.get("Metric", 9999))
+    # If multiple physical adapters exist, pick the first one that can open a quick direct TCP probe
+    if len(physical) > 1:
+        for cand in physical:
+            probe_net = DirectNetworkConfig(
+                enabled=True,
+                alias=cand["Name"],
+                if_index=int(cand["ifIndex"]),
+                source_ip=cand["IPAddress"],
+                dns_servers=list(cand.get("Dns") or []),
+            )
+            ok, _detail = probe_direct_connectivity(probe_net, timeout=2.2)
+            if ok:
+                return probe_net
+
     chosen = physical[0]
     return DirectNetworkConfig(
         enabled=True,
@@ -555,6 +671,26 @@ def detect_physical_interface(preferred_name: Optional[str] = None) -> DirectNet
         source_ip=chosen["IPAddress"],
         dns_servers=list(chosen.get("Dns") or []),
     )
+
+
+def probe_direct_connectivity(
+    net: DirectNetworkConfig,
+    host: str = "vadamap.ec.iau.ir",
+    port: int = 443,
+    timeout: float = 4.0,
+) -> Tuple[bool, str]:
+    """Verify whether DirectNetworkConfig can resolve and reach an Iranian university endpoint directly."""
+    try:
+        t0 = time.monotonic()
+        sock, ip = net.open_tcp(host, port, timeout=timeout)
+        local_ip = sock.getsockname()[0]
+        sock.close()
+        ms = int(round((time.monotonic() - t0) * 1000))
+        if net.enabled:
+            return True, f"اتصال مستقیم از {net.alias} ({local_ip}) به {ip} موفق ({ms}ms)"
+        return True, f"اتصال از مسیر پیش‌فرض به {ip} موفق ({ms}ms)"
+    except Exception as exc:
+        return False, str(exc)
 
 
 def _unchunk(data: bytes) -> bytes:
@@ -964,7 +1100,7 @@ def format_timestamp(when_ms: Any) -> str:
 
 
 def extract_pod_info(change_item: Dict[str, Any]) -> Tuple[Optional[str], Optional[Dict[str, Any]]]:
-    pod_id = str(change_item.get("name", "")).strip() or None
+    pod_id = _norm_id(change_item.get("name")) or None
     for candidate_key in ("oldValue", "newValue", "value"):
         val = change_item.get(candidate_key)
         if isinstance(val, dict):
@@ -981,7 +1117,7 @@ class AdobeConnectChatWatcher:
         host: str,
         path: str,
         session: str,
-        history_count: int = 5,
+        history_count: int = 200,
         beep: bool = False,
         log_path: Optional[Path] = None,
         rtl_fix: bool = False,
@@ -996,7 +1132,7 @@ class AdobeConnectChatWatcher:
         greeting_enabled: bool = False,
         greeting_text: str = "",
         greeting_already_sent: bool = False,
-        greeting_delay: float = 0.8,
+        greeting_delay: float = 1.8,
         receive_shared_media: bool = True,
         receive_screen_share: bool = True,
         receive_voice: bool = True,
@@ -1039,6 +1175,9 @@ class AdobeConnectChatWatcher:
         self.room_title: str = ""
         self.seen_keys: Set[Tuple[str, str, str, str]] = set()
         self.chat_pods: Dict[str, str] = {}  # pod_id -> pod_name
+        self._active_chat_pod_id: Optional[str] = None
+        self._logged_in: bool = False
+        self._greeting_retries: int = 0
         self.history_responders: Dict[str, str] = {}  # responderId -> pod_id
         self._online_users: Set[str] = set()
         self._user_names: Dict[str, str] = {}
@@ -1085,14 +1224,35 @@ class AdobeConnectChatWatcher:
         with self._ws_send_lock:
             ws.send(data)
 
+    def _pick_target_chat_pod(self, explicit_pod_id: Optional[str] = None) -> Optional[str]:
+        if explicit_pod_id and str(explicit_pod_id) in self.chat_pods:
+            return str(explicit_pod_id)
+        if self._active_chat_pod_id and self._active_chat_pod_id in self.chat_pods:
+            return self._active_chat_pod_id
+        if self.chat_pods:
+            return next(iter(self.chat_pods.keys()))
+        return None
+
     def configure_greeting(self, enabled: bool, text: str) -> None:
         self.greeting_enabled = bool(enabled)
         self.greeting_text = str(text or "").strip()
         if not self.greeting_enabled or not self.greeting_text:
             self._pending_greeting = None
+            return
+        # If user enabled greeting while already in a room and greeting hasn't been sent yet, schedule it!
+        if self._logged_in and not self._greeting_sent and self._pending_greeting is None:
+            pod_id = self._pick_target_chat_pod()
+            if pod_id:
+                self._greeting_retries = 0
+                self._pending_greeting = (pod_id, time.monotonic() + 0.5)
 
     def reset_greeting_sent(self) -> None:
         self._greeting_sent = False
+        self._greeting_retries = 0
+        if self._logged_in and self.greeting_enabled and self.greeting_text:
+            pod_id = self._pick_target_chat_pod()
+            if pod_id:
+                self._pending_greeting = (pod_id, time.monotonic() + 0.5)
 
     def _maybe_send_pending_greeting(self, logged_in: bool) -> None:
         if (
@@ -1103,16 +1263,19 @@ class AdobeConnectChatWatcher:
             or self._pending_greeting is None
         ):
             return
-        pod_id, send_at = self._pending_greeting
+        scheduled_pod_id, send_at = self._pending_greeting
         if time.monotonic() < send_at:
             return
         self._pending_greeting = None
         clean_text = self.greeting_text.strip()[:1024]
         if not clean_text:
             return
+        # Prefer the active chat pod (where real messages/history live) over the first discovered pod
+        pod_id = self._pick_target_chat_pod() or scheduled_pod_id
         sent_ok = self.send_chat_message(pod_id, clean_text)
         if sent_ok:
             self._greeting_sent = True
+            self._greeting_retries = 0
             pod_name = self.chat_pods.get(pod_id, f"Chat {pod_id}")
             if self.on_event:
                 self._emit("greeting_sent", {
@@ -1123,11 +1286,14 @@ class AdobeConnectChatWatcher:
                 })
                 self._emit("log", {
                     "level": "info",
-                    "text": f"👋 پیام ورود ارسال شد (فقط یک‌بار برای این سشن): «{clean_text}»",
+                    "text": f"👋 پیام ورود ارسال شد (فقط یک‌بار برای این سشن در {pod_name}): «{clean_text}»",
                 })
             else:
                 disp = format_bidi(clean_text, self.rtl_fix)
                 print(f"{Fore.CYAN}[پیام ورود] {Style.BRIGHT}{disp}{Style.RESET_ALL}")
+        elif self._greeting_retries < 2:
+            self._greeting_retries += 1
+            self._pending_greeting = (pod_id, time.monotonic() + 2.0)
 
     def configure_auto_repeat(
         self,
@@ -1146,12 +1312,10 @@ class AdobeConnectChatWatcher:
         )
 
     def send_manual_message(self, text: str, pod_id: Optional[str] = None) -> bool:
-        """Send a user-typed public chat message to the specified or first chat pod."""
-        target_pod = pod_id
+        """Send a user-typed public chat message to the specified or active chat pod."""
+        target_pod = self._pick_target_chat_pod(pod_id)
         if not target_pod:
-            if not self.chat_pods:
-                return False
-            target_pod = next(iter(self.chat_pods.keys()))
+            return False
         return self.send_chat_message(str(target_pod), text)
 
     def send_chat_message(self, pod_id: str, text: str) -> bool:
@@ -1236,14 +1400,17 @@ class AdobeConnectChatWatcher:
         recipient = str(msg.get("toName") or "").strip()
         msg_type = msg.get("type", 0)
         try:
-            msg_type = int(msg_type)
+            msg_type = int(float(msg_type))
         except (TypeError, ValueError):
             msg_type = 0
+        if pod_id in self.chat_pods:
+            self._active_chat_pod_id = pod_id
         label, label_color = CHAT_TYPE_LABELS.get(msg_type, ("پیام", Fore.WHITE))
         pod_name = self.chat_pods.get(pod_id, f"Chat {pod_id}")
 
         target_info = f" -> {recipient}" if (msg_type == 2 and recipient) else ""
-        is_me = bool(self.my_user_id and str(msg.get("fromPID", "")) == str(self.my_user_id))
+        from_pid_norm = _norm_id(msg.get("fromPID"))
+        is_me = bool(self.my_user_id and from_pid_norm == _norm_id(self.my_user_id))
         sender_color = Fore.CYAN if is_me else Fore.LIGHTYELLOW_EX
 
         plain_line = f"{datetime.now().strftime('%Y-%m-%d')} [{when_str}] [{label}{target_info}] ({pod_name}) {sender}: {text}"
@@ -1287,8 +1454,10 @@ class AdobeConnectChatWatcher:
 
         # Auto-repeat bot: only live, public (type=0), non-self messages; sends ONLY message text
         if not is_history and not is_me and msg_type == 0:
-            sender_key = str(msg.get("fromPID") or sender)
+            sender_key = from_pid_norm or sender.casefold()
             to_repeat = self.repeat_detector.record(pod_id, str(text), sender_key)
+            if self.on_event and self.repeat_detector.enabled and self.repeat_detector.last_status:
+                self._emit("repeat_status", dict(self.repeat_detector.last_status))
             if to_repeat:
                 sent_ok = self.send_chat_message(pod_id, to_repeat)
                 if sent_ok:
@@ -1306,6 +1475,11 @@ class AdobeConnectChatWatcher:
                     else:
                         disp_rep = format_bidi(to_repeat, self.rtl_fix)
                         print(f"{Fore.MAGENTA}[ارسال خودکار] ({self.repeat_detector.threshold}x): {Style.BRIGHT}{disp_rep}{Style.RESET_ALL}")
+                elif self.on_event:
+                    self._emit("log", {
+                        "level": "warn",
+                        "text": f"⚠ ربات تکرار حد نصاب «{to_repeat}» را تشخیص داد اما ارسال WebSocket ناموفق بود.",
+                    })
 
     def _subscribe_chat_pod(self, ws: websocket.WebSocket, pod_id: str, pod_name: str) -> None:
         if pod_id in self.chat_pods:
@@ -2605,6 +2779,8 @@ class AdobeConnectChatWatcher:
                     ws = websocket.create_connection(
                         ws_url,
                         socket=sock,
+                        http_proxy_host=None,
+                        http_proxy_port=None,
                         header=[
                             f"Origin: https://{self.host}",
                             f"Cookie: BREEZESESSION={self.session}",
@@ -2647,6 +2823,9 @@ class AdobeConnectChatWatcher:
 
     def _run_session_once(self) -> None:
         self.chat_pods.clear()
+        self._active_chat_pod_id = None
+        self._logged_in = False
+        self._greeting_retries = 0
         self.history_responders.clear()
         self._online_users.clear()
         self._user_names.clear()
@@ -2769,6 +2948,7 @@ class AdobeConnectChatWatcher:
                             lcmd = arg0.get("command")
                             if lcmd == "accepted":
                                 logged_in = True
+                                self._logged_in = True
                                 if self.on_event:
                                     self._emit("status", {"state": "connected", "text": "متصل — در حال دریافت چت و تصاویر"})
                                     self._emit("log", {"level": "info", "text": "لاگین تایید شد. در حال پیدا کردن پادهای چت و اشتراک‌گذاری..."})
@@ -2838,15 +3018,19 @@ class AdobeConnectChatWatcher:
                         if pod_id is not None:
                             rparams = obj.get("params") or {}
                             arg0 = rparams.get("arg_0") if isinstance(rparams, dict) else None
-                            history = arg0.get("history") if isinstance(arg0, dict) else None
+                            history = arg0.get("history") if isinstance(arg0, dict) else arg0
+                            msgs: List[Dict[str, Any]] = []
                             if isinstance(history, dict) and history:
-                                msgs = list(history.values())
-                                msgs.sort(key=lambda m: float(m.get("when", 0)) if isinstance(m, dict) else 0.0)
+                                msgs = [m for m in history.values() if isinstance(m, dict)]
+                            elif isinstance(history, list) and history:
+                                msgs = [m for m in history if isinstance(m, dict)]
+                            if msgs:
+                                self._active_chat_pod_id = pod_id
+                                msgs.sort(key=lambda m: float(m.get("when", 0) or 0.0))
                                 if self.history_count > 0:
                                     cutoff = max(0, len(msgs) - self.history_count)
                                     for old_msg in msgs[:cutoff]:
-                                        if isinstance(old_msg, dict):
-                                            self.seen_keys.add(self._make_dedup_key(pod_id, old_msg))
+                                        self.seen_keys.add(self._make_dedup_key(pod_id, old_msg))
                                     recent = msgs[cutoff:]
                                     if recent:
                                         if not self.on_event:
@@ -2857,8 +3041,7 @@ class AdobeConnectChatWatcher:
                                             print(f"{Style.DIM}--- منتظر پیام‌های جدید ---{Style.RESET_ALL}")
                                 else:
                                     for m in msgs:
-                                        if isinstance(m, dict):
-                                            self.seen_keys.add(self._make_dedup_key(pod_id, m))
+                                        self.seen_keys.add(self._make_dedup_key(pod_id, m))
                             elif logged_in:
                                 if self.on_event:
                                     self._emit("log", {"level": "info", "text": f"پیام قبلی در پاد {pod_id} وجود ندارد. منتظر پیام جدید..."})
@@ -3107,6 +3290,7 @@ class AdobeConnectChatWatcher:
                                 else:
                                     print(f"{Fore.YELLOW}[!] Chat history cleared by host/presenter (pod {pod_id}).{Style.RESET_ALL}")
         finally:
+            self._logged_in = False
             self._active_ws = None
             ex = self._share_executor
             self._share_executor = None
@@ -3220,8 +3404,8 @@ def main() -> None:
     parser.add_argument(
         "--history",
         type=int,
-        default=5,
-        help="Number of recent existing messages to display on connect (default: 5; 0 = only new messages).",
+        default=200,
+        help="Number of recent existing messages to display on connect (default: 200; 0 = only new messages).",
     )
     parser.add_argument(
         "--beep",

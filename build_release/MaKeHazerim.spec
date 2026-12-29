@@ -34,6 +34,7 @@ hidden_imports = (
         "ac_share_media",
         "ac_audio_player",
         "share_viewer_ui",
+        "chat_history_store",
     ]
     + collect_submodules("websockets")
     + collect_submodules("av")

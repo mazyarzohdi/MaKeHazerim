@@ -286,10 +286,21 @@ def unprotect_secret(token: str) -> str:
 
 # ---------------------------------------------------------------------- Direct HTTP Session
 def ensure_direct_network(preferred_name: Optional[str] = None) -> DirectNetworkConfig:
-    """Always return a physical non-VPN interface config for Iranian university portals."""
-    if preferred_name in (None, "", "__auto__", "__none__"):
-        return detect_physical_interface()
-    return detect_physical_interface(preferred_name=preferred_name)
+    """Return a physical non-VPN interface config for Iranian university portals with graceful fallback."""
+    if preferred_name == "__none__":
+        return DirectNetworkConfig(enabled=False)
+    try:
+        if preferred_name in (None, "", "__auto__"):
+            return detect_physical_interface()
+        return detect_physical_interface(preferred_name=preferred_name)
+    except Exception:
+        # Try auto-detection if a previously saved adapter name disappeared
+        if preferred_name not in (None, "", "__auto__"):
+            try:
+                return detect_physical_interface()
+            except Exception:
+                pass
+        return DirectNetworkConfig(enabled=False)
 
 
 class DirectHttpSession:
@@ -1171,10 +1182,7 @@ class VadanaClient:
 
         return courses
 
-    def resolve_join_url(self, course: CourseInfo) -> str:
-        """Fetch course page to locate the exact Adobe Connect join URL (cached on course)."""
-        if course.join_url:
-            return course.join_url
+    def _extract_join_urls_from_course_page(self, course: CourseInfo) -> List[str]:
         st, final_url, _hdrs, page_html = self.session.request("GET", course.url, timeout=20.0)
         if st >= 400:
             raise RuntimeError(f"خطا در باز کردن صفحه درس (HTTP {st})")
@@ -1182,27 +1190,115 @@ class VadanaClient:
             self.logged_in = False
             raise RuntimeError("SESSION_EXPIRED")
 
+        urls: List[str] = []
+
+        def _add(raw_href: str) -> None:
+            if not raw_href:
+                return
+            full = urllib.parse.urljoin(final_url, html.unescape(raw_href))
+            if full not in urls:
+                urls.append(full)
+
         if BeautifulSoup is not None:
             soup = BeautifulSoup(page_html, "lxml")
             for a in soup.find_all("a", href=True):
                 h = a["href"]
                 if "adobevc/join.php" in h.lower():
-                    course.join_url = urllib.parse.urljoin(final_url, h)
-                    return course.join_url
+                    _add(h)
             for a in soup.find_all("a", href=True):
                 h = a["href"]
-                if "adobeconnect" in h.lower() and "view.php" in h.lower():
-                    course.join_url = urllib.parse.urljoin(final_url, h)
-                    return course.join_url
+                hl = h.lower()
+                if "adobeconnect" in hl and ("view.php" in hl or "join.php" in hl):
+                    _add(h)
 
-        m = re.search(r'href=["\']([^"\']*adobevc/join\.php[^"\']*)["\']', page_html, re.I)
-        if m:
-            course.join_url = urllib.parse.urljoin(final_url, html.unescape(m.group(1)))
+        for m in re.finditer(r'href=["\']([^"\']*adobevc/join\.php[^"\']*)["\']', page_html, re.I):
+            _add(m.group(1))
+
+        fallback = f"{self.base_url}/local/adobevc/join.php?courseid={course.course_id}"
+        if fallback not in urls:
+            urls.append(fallback)
+        if urls:
+            course.join_url = urls[0]
+        return urls
+
+    def resolve_join_url(self, course: CourseInfo, force_refresh: bool = False) -> str:
+        """Fetch course page to locate the exact Adobe Connect join URL (cached on course)."""
+        if course.join_url and not force_refresh:
             return course.join_url
+        urls = self._extract_join_urls_from_course_page(course)
+        return urls[0]
 
-        # Standard Vadana fallback URL
-        course.join_url = f"{self.base_url}/local/adobevc/join.php?courseid={course.course_id}"
-        return course.join_url
+    @staticmethod
+    def _is_adobe_session_url(url: str) -> bool:
+        low = (url or "").lower()
+        if "session=" not in low:
+            return False
+        if "/login/" in low or "/local/vadanalogin/" in low:
+            return False
+        return low.startswith(("http://", "https://"))
+
+    def _follow_join_endpoint(self, join_url: str, referer: str) -> Tuple[Optional[str], str]:
+        cur_url = join_url
+        ref = referer
+        for _ in range(8):
+            st, _final_url, hdrs, body = self.session.request(
+                "GET", cur_url, referer=ref, follow_redirects=False, timeout=20.0
+            )
+            hmap = {hk.lower(): hv for hk, hv in hdrs}
+            loc = hmap.get("location", "")
+            if st in (301, 302, 303, 307, 308) and loc:
+                abs_loc = urllib.parse.urljoin(cur_url, loc)
+                if self._is_adobe_session_url(abs_loc):
+                    return abs_loc, "ok"
+                low_loc = abs_loc.lower()
+                if "/login/" in low_loc or "/local/vadanalogin/" in low_loc:
+                    self.logged_in = False
+                    return None, "session_expired"
+                if "course/view.php" in low_loc or low_loc.rstrip("/") == self.base_url.rstrip("/"):
+                    return None, "not_open"
+                ref = cur_url
+                cur_url = abs_loc
+                continue
+
+            if self._is_login_page(cur_url, body):
+                self.logged_in = False
+                return None, "session_expired"
+
+            # Direct embedded Adobe Connect ?session=... link
+            m_ac = re.search(r"https?://[^\s\"'<>]+\?[^\s\"'<>]*session=[^\s\"'<>]+", body, re.I)
+            if m_ac:
+                cand = html.unescape(m_ac.group(0))
+                if self._is_adobe_session_url(cand):
+                    return cand, "ok"
+
+            # Meta refresh or JS redirect to launch URL
+            m_meta = re.search(
+                r'<meta[^>]+http-equiv=["\']?refresh["\']?[^>]+content=["\'][^"\']*url=([^"\'>;\s]+)',
+                body,
+                re.I,
+            )
+            if m_meta:
+                nxt = urllib.parse.urljoin(cur_url, html.unescape(m_meta.group(1)))
+                if self._is_adobe_session_url(nxt):
+                    return nxt, "ok"
+                if nxt != cur_url:
+                    ref = cur_url
+                    cur_url = nxt
+                    continue
+
+            # Moodle mod/adobeconnect/view.php page containing a Join Meeting link
+            if "adobeconnect" in cur_url.lower() and "view.php" in cur_url.lower():
+                m_btn = re.search(r'href=["\']([^"\']*(?:adobeconnect/join\.php|adobevc/join\.php|launch\.php)[^"\']*)["\']', body, re.I)
+                if m_btn:
+                    nxt = urllib.parse.urljoin(cur_url, html.unescape(m_btn.group(1)))
+                    if nxt != cur_url:
+                        ref = cur_url
+                        cur_url = nxt
+                        continue
+
+            return None, "not_open"
+
+        return None, "not_open"
 
     def try_get_adobe_connect_url(self, course: CourseInfo) -> Tuple[Optional[str], str]:
         """Try opening the class join endpoint without launching a browser.
@@ -1212,43 +1308,29 @@ class VadanaClient:
             - (None, "not_open") when class has not started / no session issued
             - (None, "session_expired") when Moodle redirected back to login
         """
+        tried: List[str] = []
+        if course.join_url:
+            url, status = self._follow_join_endpoint(course.join_url, course.url)
+            if status in ("ok", "session_expired"):
+                return url, status
+            tried.append(course.join_url)
+
+        # Refresh course page to check all join links (in case cached link changed or multiple sessions exist)
         try:
-            join_url = self.resolve_join_url(course)
+            candidates = self._extract_join_urls_from_course_page(course)
         except RuntimeError as exc:
             if str(exc) == "SESSION_EXPIRED":
                 return None, "session_expired"
             raise
 
-        cur_url = join_url
-        ref = course.url
-        for _ in range(6):
-            st, _final_url, hdrs, body = self.session.request(
-                "GET", cur_url, referer=ref, follow_redirects=False, timeout=20.0
-            )
-            hmap = {hk.lower(): hv for hk, hv in hdrs}
-            loc = hmap.get("location", "")
-            if st in (301, 302, 303, 307, 308) and loc:
-                abs_loc = urllib.parse.urljoin(cur_url, loc)
-                if "session=" in abs_loc.lower() and ("vadavc" in abs_loc.lower() or "iau.ir" in abs_loc.lower()):
-                    return abs_loc, "ok"
-                low_loc = abs_loc.lower()
-                if "/login/" in low_loc or "/local/vadanalogin/" in low_loc:
-                    self.logged_in = False
-                    return None, "session_expired"
-                if "course/view.php" in low_loc or low_loc.rstrip("/") == self.base_url.rstrip("/"):
-                    return None, "not_open"
-                # Follow intermediate Vadana/Moodle redirect
-                ref = cur_url
-                cur_url = abs_loc
+        for cand in candidates:
+            if cand in tried:
                 continue
-
-            # No redirect: inspect body for embedded launch link or login page
-            if self._is_login_page(cur_url, body):
-                self.logged_in = False
+            url, status = self._follow_join_endpoint(cand, course.url)
+            if status == "ok" and url:
+                course.join_url = cand
+                return url, "ok"
+            if status == "session_expired":
                 return None, "session_expired"
-            m_ac = re.search(r"https?://[^\s\"'<>]+\?[^\s\"'<>]*session=[^\s\"'<>]+", body, re.I)
-            if m_ac:
-                return html.unescape(m_ac.group(0)), "ok"
-            return None, "not_open"
 
         return None, "not_open"

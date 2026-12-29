@@ -83,6 +83,7 @@ from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
     QComboBox,
+    QDialog,
     QFileDialog,
     QFrame,
     QGridLayout,
@@ -92,6 +93,8 @@ from PySide6.QtWidgets import (
     QLayout,
     QLineEdit,
     QListView,
+    QListWidget,
+    QListWidgetItem,
     QMainWindow,
     QMenu,
     QMessageBox,
@@ -110,6 +113,7 @@ from PySide6.QtWidgets import (
 )
 
 from ac_audio_player import LiveClassAudioMixer
+from chat_history_store import ChatHistoryStore
 from chat_watcher import (
     AdobeConnectChatWatcher,
     DirectNetworkConfig,
@@ -131,7 +135,7 @@ from gemini_live import (
 from gemini_live_ui import GeminiLiveTabWidget
 from quiz_ui import QuizzesTabWidget
 from reports_ui import ReportsTabWidget
-from share_viewer_ui import ChatSharePreviewBar, ShareViewerTabWidget
+from share_viewer_ui import ChatSharePreviewBar, ShareViewerTabWidget, pixmap_from_item
 from vadana_automation import (
     evaluate_schedule,
     format_jalali_full,
@@ -141,7 +145,7 @@ from vadana_automation import (
 )
 
 APP_NAME = "ما که حاضریم"
-APP_VERSION = "0.1.1"
+APP_VERSION = "0.1.2"
 
 
 def _resolve_app_dirs() -> tuple[Path, Path]:
@@ -171,6 +175,7 @@ RESOURCE_DIR, APP_DIR = _resolve_app_dirs()
 APP_LOGO_PATH = RESOURCE_DIR / "assets" / "app_logo.png"
 APP_ICON_PATH = RESOURCE_DIR / "assets" / "app_icon.ico"
 SETTINGS_PATH = APP_DIR / "settings.json"
+CHAT_HISTORY_PATH = APP_DIR / "chat_history.json"
 DEFAULT_LOG_PATH = APP_DIR / "chats.txt"
 URL_RE = re.compile(r"(https?://[^\s<>]+)", re.IGNORECASE)
 RESIZE_MARGIN = 6
@@ -975,6 +980,102 @@ class GlassToggle(QAbstractButton):
         p.end()
 
 
+class FloatingToastBanner(QFrame):
+    """Sleek non-blocking bottom-center toast banner for instant action feedback."""
+
+    def __init__(self, parent: QWidget, theme_getter: Callable[[], Dict[str, Any]]) -> None:
+        super().__init__(parent)
+        self._get_theme = theme_getter
+        self._kind: str = "success"
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
+
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(16, 10, 16, 10)
+        lay.setSpacing(9)
+
+        self._badge = QLabel("✓")
+        self._badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._badge.setFixedSize(20, 20)
+        self._text = QLabel("")
+        self._text.setWordWrap(False)
+        lay.addWidget(self._badge, 0, Qt.AlignmentFlag.AlignVCenter)
+        lay.addWidget(self._text, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        self._hide_timer = QTimer(self)
+        self._hide_timer.setSingleShot(True)
+        self._hide_timer.timeout.connect(self.hide)
+        self.hide()
+        self.apply_theme()
+
+    def apply_theme(self) -> None:
+        t = self._get_theme()
+        is_dark = t.get("bg_base", "#0B0D12").lower().startswith("#0") or t.get("bg_base", "#0B0D12").lower().startswith("#1")
+        if self._kind == "success":
+            bg = "rgba(15, 36, 28, 242)" if is_dark else "rgba(236, 253, 245, 248)"
+            border = "rgba(52, 211, 153, 0.58)" if is_dark else "rgba(16, 185, 129, 0.55)"
+            fg = "#ECFDF5" if is_dark else "#065F46"
+            badge_bg = "#10B981"
+            badge_fg = "#FFFFFF"
+            self._badge.setText("✓")
+        elif self._kind == "warn":
+            bg = "rgba(42, 31, 14, 242)" if is_dark else "rgba(255, 251, 235, 248)"
+            border = "rgba(251, 191, 36, 0.58)" if is_dark else "rgba(245, 158, 11, 0.55)"
+            fg = "#FEF3C7" if is_dark else "#92400E"
+            badge_bg = "#F59E0B"
+            badge_fg = "#111827"
+            self._badge.setText("!")
+        else:
+            bg = "rgba(22, 25, 34, 242)" if is_dark else "rgba(248, 250, 252, 248)"
+            border = "rgba(148, 163, 184, 0.36)" if is_dark else "rgba(100, 116, 139, 0.35)"
+            fg = t.get("text", "#F3F4F6")
+            badge_bg = "rgba(148, 163, 184, 0.28)" if is_dark else "rgba(100, 116, 139, 0.20)"
+            badge_fg = fg
+            self._badge.setText("•")
+
+        self.setStyleSheet(
+            f"FloatingToastBanner {{"
+            f"  background-color: {bg};"
+            f"  border: 1px solid {border};"
+            f"  border-radius: 12px;"
+            f"}}"
+        )
+        self._badge.setStyleSheet(
+            f"background-color: {badge_bg}; color: {badge_fg};"
+            f"border-radius: 10px; font-weight: 800; font-size: 11px;"
+        )
+        self._text.setStyleSheet(
+            f"color: {fg}; font-family: 'Vazirmatn', 'Segoe UI', sans-serif;"
+            f"font-size: 12.5px; font-weight: 700; background: transparent;"
+        )
+
+    def reposition(self) -> None:
+        parent = self.parentWidget()
+        if parent is None:
+            return
+        self.adjustSize()
+        max_w = max(220, parent.width() - 80)
+        w = min(max_w, self.sizeHint().width() + 8)
+        h = max(40, self.sizeHint().height())
+        self.resize(w, h)
+        x = max(20, (parent.width() - w) // 2)
+        y = max(60, parent.height() - h - 26)
+        self.move(x, y)
+
+    def show_message(self, message: str, kind: str = "success", duration_ms: int = 2300) -> None:
+        text = str(message or "").strip()
+        if not text:
+            return
+        self._kind = kind if kind in ("success", "warn", "info") else "success"
+        self._text.setText(text)
+        self.apply_theme()
+        self.reposition()
+        self.show()
+        self.raise_()
+        self._hide_timer.start(max(1200, int(duration_ms)))
+
+
 # ---------------------------------------------------------------------- Rounded Chat Bubbles (QListView)
 class ChatMessageModel(QAbstractListModel):
     def __init__(self) -> None:
@@ -1076,6 +1177,8 @@ class ChatBubbleDelegate(QStyledItemDelegate):
         if not msg:
             return QSize(100, 32)
         view_w = option.widget.viewport().width() if option.widget and hasattr(option.widget, "viewport") else max(380, option.rect.width())
+        if msg.get("is_session_divider") or msg.get("is_auto_bot"):
+            return QSize(view_w, 36)
         m = self._measure(msg, view_w)
         return QSize(view_w, m["bubble_h"] + 9)
 
@@ -1090,6 +1193,33 @@ class ChatBubbleDelegate(QStyledItemDelegate):
         mtype = int(msg.get("type", 0))
         is_me = bool(msg.get("is_me"))
         is_history = bool(msg.get("is_history"))
+        is_divider = bool(msg.get("is_session_divider"))
+        is_bot = bool(msg.get("is_auto_bot"))
+
+        if is_divider or is_bot:
+            # Compact centered status pill for session history dividers & auto-bot confirmations
+            pill_txt = str(msg.get("text") or "").strip()
+            if not is_divider:
+                lbl_prefix = str(msg.get("label") or "ربات").strip()
+                when_s = str(msg.get("when_str") or "").strip()
+                pill_txt = f"🤖 {lbl_prefix}: {pill_txt}" + (f"  •  {when_s}" if when_s else "")
+            painter.save()
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            pfont = QFont("Vazirmatn", max(8, self._get_font_size() - 1), QFont.Weight.DemiBold)
+            painter.setFont(pfont)
+            fm = QFontMetrics(pfont)
+            tw = min(view_w - 48, fm.horizontalAdvance(pill_txt) + 28)
+            th = max(24, fm.height() + 10)
+            px = option.rect.left() + (view_w - tw) / 2.0
+            py = option.rect.top() + max(4, (option.rect.height() - th) / 2.0)
+            prect = QRectF(px, py, tw, th)
+            painter.setBrush(QColor(t["accent_bg"]) if is_bot and not is_divider else QColor(t["input_bg"]))
+            painter.setPen(QPen(QColor(t["accent_border"]) if is_bot and not is_divider else QColor(t["input_border"]), 1.0))
+            painter.drawRoundedRect(prect, th / 2.0, th / 2.0)
+            painter.setPen(QColor(t["accent_soft"] if is_bot and not is_divider else t["text_sec"]))
+            painter.drawText(prect.adjusted(10, 0, -10, 0), Qt.AlignmentFlag.AlignCenter, fm.elidedText(pill_txt, Qt.TextElideMode.ElideRight, int(tw - 20)))
+            painter.restore()
+            return
 
         if mtype == 2:
             fill, border, accent = t["b_priv_fill"], t["b_priv_border"], t["b_priv_accent"]
@@ -1268,6 +1398,11 @@ class AccountRuntime:
     pending_leave_reason: str = ""
     last_reported_status: str = ""
     connect_deadline: Optional[float] = None
+    entry_mode: str = "manual"
+    history_session_id: str = ""
+    shared_seq: int = 0
+    repeat_live_status: Dict[str, Any] = field(default_factory=dict)
+    auto_live_status: Dict[str, Any] = field(default_factory=dict)
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any], fallback_idx: int = 0) -> "AccountRuntime":
@@ -1320,8 +1455,9 @@ class AccountRuntime:
 def load_settings() -> Dict[str, Any]:
     defaults: Dict[str, Any] = {
         "accounts_version": 2,
+        "settings_schema_v": 3,
         "interface": "__auto__",
-        "history_count": 5,
+        "history_count": 200,
         "desktop_notify": True,
         "sound_alert": True,
         "always_on_top": False,
@@ -1350,6 +1486,10 @@ def load_settings() -> Dict[str, Any]:
             if isinstance(raw, dict):
                 saved = raw
                 defaults.update(raw)
+                # Upgrade legacy v0.1.1 default history_count (5) to 200 so old chats show up automatically
+                if int(saved.get("settings_schema_v", 1)) < 3 and int(saved.get("history_count", 5)) == 5:
+                    defaults["history_count"] = 200
+                defaults["settings_schema_v"] = 3
         except Exception:
             pass
 
@@ -1650,15 +1790,18 @@ class ChatWatcherWindow(QMainWindow):
         self._resize_start_geo = None
 
         # Multi-account runtime registry (each account has 100% isolated messages, worker, thread, bot, timer)
+        self.chat_history = ChatHistoryStore(CHAT_HISTORY_PATH)
         self._accounts: Dict[str, AccountRuntime] = {}
         self._account_order: List[str] = []
         for idx, raw_acc in enumerate(self.settings.get("accounts") or []):
             if isinstance(raw_acc, dict):
                 rt = AccountRuntime.from_dict(raw_acc, fallback_idx=idx)
+                rt.messages = self.chat_history.get_recent_messages_for_startup(rt.account_id)
                 self._accounts[rt.account_id] = rt
                 self._account_order.append(rt.account_id)
         if not self._accounts:
             rt = AccountRuntime(account_id="acc_1", label="اکانت ۱", color=ACCOUNT_COLORS[0])
+            rt.messages = self.chat_history.get_recent_messages_for_startup(rt.account_id)
             self._accounts[rt.account_id] = rt
             self._account_order.append(rt.account_id)
 
@@ -1667,7 +1810,10 @@ class ChatWatcherWindow(QMainWindow):
 
         self.active_filter: int = -1
         self._syncing: bool = False
+        self._ui_ready: bool = False
         self._force_quit = False
+        self._chat_pinned_to_bottom: bool = True
+        self._chat_scroll_pending: bool = False
         self._connect_timer = QTimer(self)
         self._connect_timer.setInterval(1000)
         self._connect_timer.timeout.connect(self._on_connect_timer_tick)
@@ -1689,6 +1835,7 @@ class ChatWatcherWindow(QMainWindow):
             self.audio_mixer.speakers_changed.connect(self._on_mixer_speakers_changed)
 
         self._build_ui()
+        self._toast = FloatingToastBanner(self, self._t)
         self._build_tray()
         self._load_values_to_ui()
         self._refresh_adapters(force_refresh=False)
@@ -1699,9 +1846,17 @@ class ChatWatcherWindow(QMainWindow):
         if hasattr(self, "quizzes_tab"):
             self.quizzes_tab.set_active_account(self._cur_acc.account_id, self._cur_acc.label)
 
-        # Open on Connection page if URL is empty; otherwise Live Chat
-        self._switch_page(0 if self.url_edit.text().strip() else 1)
+        # Open on Live Chat if URL or saved old chats exist; otherwise Connection page
+        self._switch_page(0 if (self.url_edit.text().strip() or self._cur_acc.messages) else 1)
         self._apply_responsive_layout()
+        self._ui_ready = True
+
+    def show_toast(self, message: str, kind: str = "success", duration_ms: int = 2300) -> None:
+        """Show a sleek confirmation toast for interactive user actions."""
+        if not getattr(self, "_ui_ready", False) or self._syncing:
+            return
+        if hasattr(self, "_toast") and self._toast is not None:
+            self._toast.show_message(message, kind=kind, duration_ms=duration_ms)
 
     @property
     def _cur_acc(self) -> AccountRuntime:
@@ -2191,6 +2346,8 @@ class ChatWatcherWindow(QMainWindow):
         self.automation_tab.delete_account_requested.connect(self._delete_account_dialog)
         self.automation_tab.settings_dirty.connect(self._persist_settings)
         self.automation_tab.notify_requested.connect(self._on_auto_notify)
+        self.automation_tab.auto_live_status_changed.connect(self._on_auto_live_status_changed)
+        self.automation_tab.toast_requested.connect(self.show_toast)
         self.pages.addWidget(self.automation_tab)
         self.quizzes_tab = QuizzesTabWidget(
             app_dir=APP_DIR,
@@ -2252,6 +2409,7 @@ class ChatWatcherWindow(QMainWindow):
         self.share_tab.snapshot_requested.connect(self._on_share_snapshot_requested)
         self.share_tab.refresh_requested.connect(self._on_share_refresh_requested)
         self.share_tab.clear_history_requested.connect(self._clear_shared_images)
+        self.share_tab.toast_requested.connect(self.show_toast)
         self.pages.addWidget(self.share_tab)
         lay.addWidget(self.pages, 1)
         return center
@@ -2304,10 +2462,24 @@ class ChatWatcherWindow(QMainWindow):
         self.search_edit.textChanged.connect(lambda _: self._rerender_messages())
         tb.addWidget(self.search_edit, 1)
 
+        self.old_chats_btn = QPushButton("چت‌های قدیمی")
+        self.old_chats_btn.setObjectName("GlassBtn")
+        self.old_chats_btn.setFixedHeight(28)
+        self.old_chats_btn.setToolTip("مشاهده و جستجوی تاریخچه چت‌های جلسات قبلی این اکانت")
+        self.old_chats_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.old_chats_btn.clicked.connect(self._open_old_chats_dialog)
+
+        self.chat_bot_chip = QPushButton("🤖 پیام خودکار: خاموش")
+        self.chat_bot_chip.setObjectName("GlassBtn")
+        self.chat_bot_chip.setFixedHeight(28)
+        self.chat_bot_chip.setToolTip("وضعیت زنده ربات تکرار و پیام ورود — برای تغییر تنظیمات کلیک کنید")
+        self.chat_bot_chip.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.chat_bot_chip.clicked.connect(lambda: self._switch_page(1))
+
         self.clear_chat_btn = QPushButton()
         self.clear_chat_btn.setObjectName("MiniIconBtn")
         self.clear_chat_btn.setFixedSize(30, 30)
-        self.clear_chat_btn.setToolTip("پاک کردن صفحه (Ctrl+L)")
+        self.clear_chat_btn.setToolTip("پاک کردن صفحه فعلی (تاریخچه ذخیره‌شده حفظ می‌شود)")
         self.clear_chat_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.clear_chat_btn.clicked.connect(self._clear_messages)
 
@@ -2318,9 +2490,39 @@ class ChatWatcherWindow(QMainWindow):
         self.export_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.export_btn.clicked.connect(self._export_chats)
 
+        tb.addWidget(self.old_chats_btn)
+        tb.addWidget(self.chat_bot_chip)
         tb.addWidget(self.clear_chat_btn)
         tb.addWidget(self.export_btn)
         lay.addWidget(tb_frame)
+
+        # Live Auto-Join Status Alert Strip right inside Live Chat (visible on attempts / wait / errors)
+        self.chat_auto_strip = QFrame()
+        self.chat_auto_strip.setObjectName("SubStrip")
+        self.chat_auto_strip.setVisible(False)
+        cas_lay = QHBoxLayout(self.chat_auto_strip)
+        cas_lay.setContentsMargins(14, 6, 14, 6)
+        cas_lay.setSpacing(8)
+        self.chat_auto_lbl = QLabel("")
+        self.chat_auto_lbl.setWordWrap(True)
+        self.chat_auto_retry_btn = QPushButton("تلاش مجدد")
+        self.chat_auto_retry_btn.setObjectName("GlassBtn")
+        self.chat_auto_retry_btn.setFixedHeight(25)
+        self.chat_auto_retry_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.chat_auto_retry_btn.clicked.connect(
+            lambda: self.automation_tab._retry_active_class_now(self.active_account_id)
+            if hasattr(self, "automation_tab")
+            else None
+        )
+        self.chat_auto_open_btn = QPushButton("مدیریت اتوماسیون")
+        self.chat_auto_open_btn.setObjectName("GlassBtn")
+        self.chat_auto_open_btn.setFixedHeight(25)
+        self.chat_auto_open_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.chat_auto_open_btn.clicked.connect(lambda: self._switch_page(2))
+        cas_lay.addWidget(self.chat_auto_lbl, 1)
+        cas_lay.addWidget(self.chat_auto_retry_btn)
+        cas_lay.addWidget(self.chat_auto_open_btn)
+        lay.addWidget(self.chat_auto_strip)
 
         # Live Voice Speakers Strip inside Live Chat (auto-shown when anyone has mic / speaks)
         self.voice_speakers_bar = QFrame()
@@ -2401,7 +2603,22 @@ class ChatWatcherWindow(QMainWindow):
         self.chat_list.doubleClicked.connect(self._copy_bubble_text_only)
         self.chat_list.viewport().setAutoFillBackground(False)
         self.chat_list.setVisible(False)
+        self.chat_list.verticalScrollBar().valueChanged.connect(self._on_chat_scroll_changed)
         fs_lay.addWidget(self.chat_list, 1)
+
+        # Jump-to-bottom bar when user scrolls up to read older messages
+        jump_row = QHBoxLayout()
+        jump_row.setContentsMargins(16, 0, 16, 2)
+        jump_row.addStretch(1)
+        self.scroll_bottom_btn = QPushButton("↓ رفتن به آخرین پیام‌ها")
+        self.scroll_bottom_btn.setObjectName("CardActionBtn")
+        self.scroll_bottom_btn.setFixedHeight(27)
+        self.scroll_bottom_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.scroll_bottom_btn.setVisible(False)
+        self.scroll_bottom_btn.clicked.connect(lambda: self._scroll_chat_to_bottom(force=True))
+        jump_row.addWidget(self.scroll_bottom_btn)
+        jump_row.addStretch(1)
+        fs_lay.addLayout(jump_row)
 
         lay.addWidget(feed_stack, 1)
 
@@ -2902,25 +3119,40 @@ class ChatWatcherWindow(QMainWindow):
 
         self.history_spin = QSpinBox()
         self.history_spin.setObjectName("GlassSpin")
-        self.history_spin.setRange(0, 200)
+        self.history_spin.setRange(0, 500)
         self.history_spin.setSuffix(" پیام")
-        self.history_spin.setFixedWidth(100)
+        self.history_spin.setFixedWidth(106)
         self.history_spin.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        lp.addWidget(make_setting_row("تعداد تاریخچه هنگام اتصال", "عدد 0 یعنی فقط پیام‌های جدید.", self.history_spin))
+        self.history_spin.editingFinished.connect(
+            lambda: (self._persist_settings(), self.show_toast(f"تعداد تاریخچه چت روی {self.history_spin.value()} پیام ذخیره شد", "success"))
+        )
+        lp.addWidget(make_setting_row("تعداد تاریخچه هنگام اتصال", "تعداد پیام‌های قبلی دریافت‌شده از سرور کلاس هنگام اتصال (0 = فقط پیام‌های جدید).", self.history_spin))
 
         self.notify_chk = GlassToggle(self._t)
+        self.notify_chk.toggled.connect(
+            lambda on: (self._persist_settings(), self.show_toast("اعلان دسکتاپ ویندوز فعال و ذخیره شد" if on else "اعلان دسکتاپ ویندوز غیرفعال شد", "success" if on else "info"))
+        )
         lp.addWidget(make_setting_row("اعلان دسکتاپ ویندوز", "نمایش پیام جدید در پس‌زمینه.", self.notify_chk))
         self.sound_chk = GlassToggle(self._t)
         self.sound_chk.toggled.connect(self._on_sound_toggled)
         lp.addWidget(make_setting_row("صدای هشدار", "پخش بوق ملایم با پیام جدید.", self.sound_chk))
         self.mute_me_chk = GlassToggle(self._t)
+        self.mute_me_chk.toggled.connect(
+            lambda on: (self._persist_settings(), self.show_toast("بدون اعلان برای پیام خودم فعال شد" if on else "اعلان پیام خودم فعال شد", "success" if on else "info"))
+        )
         lp.addWidget(make_setting_row("بدون اعلان پیام خودم", "اعلان ندادن برای پیام‌های ارسالی خودتان/ربات.", self.mute_me_chk))
         self.ontop_chk = GlassToggle(self._t)
         self.ontop_chk.toggled.connect(self._apply_always_on_top)
         lp.addWidget(make_setting_row("همیشه روی همه پنجره‌ها", "نگه داشتن پنجره بالای سایر برنامه‌ها.", self.ontop_chk))
         self.reconnect_chk = GlassToggle(self._t)
+        self.reconnect_chk.toggled.connect(
+            lambda on: (self._persist_settings(), self.show_toast("اتصال مجدد خودکار فعال و ذخیره شد" if on else "اتصال مجدد خودکار غیرفعال شد", "success" if on else "info"))
+        )
         lp.addWidget(make_setting_row("اتصال مجدد خودکار", "بازیابی اتصال در صورت قطع موقت.", self.reconnect_chk))
         self.autoscroll_chk = GlassToggle(self._t)
+        self.autoscroll_chk.toggled.connect(
+            lambda on: (self._persist_settings(), self.show_toast("اسکرول خودکار چت فعال و ذخیره شد" if on else "اسکرول خودکار چت غیرفعال شد", "success" if on else "info"))
+        )
         lp.addWidget(make_setting_row("اسکرول خودکار", "حرکت خودکار به آخرین پیام جدید.", self.autoscroll_chk))
 
         f_ctrl = QWidget()
@@ -3041,6 +3273,9 @@ class ChatWatcherWindow(QMainWindow):
         lgm.addWidget(self.gemini_sys_edit)
 
         self.gemini_require_vpn_chk = GlassToggle(self._t)
+        self.gemini_require_vpn_chk.toggled.connect(
+            lambda on: (self._persist_settings(), self.show_toast("الزام عبور از VPN برای جمنای فعال شد" if on else "الزام عبور از VPN برای جمنای غیرفعال شد", "success" if on else "info"))
+        )
         lgm.addWidget(
             make_setting_row(
                 "الزام عبور از VPN برای Gemini Live",
@@ -3079,6 +3314,9 @@ class ChatWatcherWindow(QMainWindow):
         ll.addLayout(p_row)
 
         self.debug_chk = GlassToggle(self._t)
+        self.debug_chk.toggled.connect(
+            lambda on: (self._persist_settings(), self.show_toast("حالت Debug پروتکل فعال شد" if on else "حالت Debug پروتکل غیرفعال شد", "success" if on else "info"))
+        )
         ll.addWidget(make_setting_row("حالت Debug پروتکل", "ثبت پیام‌های فنی WebSocket.", self.debug_chk))
 
         self.sys_log = QTextBrowser()
@@ -3183,6 +3421,8 @@ class ChatWatcherWindow(QMainWindow):
     def resizeEvent(self, event) -> None:  # noqa: N802
         super().resizeEvent(event)
         self._apply_responsive_layout()
+        if hasattr(self, "_toast") and self._toast.isVisible():
+            self._toast.reposition()
 
     def _apply_responsive_layout(self) -> None:
         """Adapt sidebars and drawers gracefully on non-fullscreen / narrow windows."""
@@ -3320,12 +3560,14 @@ class ChatWatcherWindow(QMainWindow):
         if name != self.theme_name:
             self._apply_theme(name)
             self._persist_settings()
+            self.show_toast("حالت تیره فعال و ذخیره شد" if name == "dark" else "حالت روشن فعال و ذخیره شد", "success")
 
     def _set_accent_theme(self, accent: str) -> None:
         if accent in ACCENT_OVERRIDES and accent != self.accent_name:
             self.accent_name = accent
             self._apply_theme(self.theme_name)
             self._persist_settings()
+            self.show_toast("رنگ تم سبز زمردی فعال شد" if accent == "green" else "رنگ تم طلایی فعال شد", "success")
 
     def _apply_theme(self, name: str) -> None:
         self.theme_name = name
@@ -3809,10 +4051,14 @@ class ChatWatcherWindow(QMainWindow):
         self.pages.setCurrentIndex(idx)
         for i, btn in enumerate(self.nav_buttons):
             btn.setChecked(self._nav_page_ids[i] == idx)
-        if idx == 0 and self._cur_acc.unread_count > 0:
-            self._cur_acc.unread_count = 0
-            self._rebuild_account_switchers()
-            self._update_tray_badge()
+        if idx == 0:
+            if self._cur_acc.unread_count > 0:
+                self._cur_acc.unread_count = 0
+                self._rebuild_account_switchers()
+                self._update_tray_badge()
+            # Always anchor chat feed at the newest messages at the bottom when returning to Live Chat
+            if self.autoscroll_chk.isChecked():
+                self._scroll_chat_to_bottom(force=True)
         elif idx == 7:
             if self._cur_acc.unread_shared_count > 0:
                 self._cur_acc.unread_shared_count = 0
@@ -3939,6 +4185,8 @@ class ChatWatcherWindow(QMainWindow):
         self._update_status_visuals(acc.current_state)
         self._rerender_messages()
         self._sync_active_account_shared_ui()
+        self._update_chat_bot_chip()
+        self._sync_chat_auto_strip()
         if self.audio_mixer is not None:
             self.audio_mixer.set_active_account(acc.account_id)
         self._update_voice_ui()
@@ -4356,7 +4604,7 @@ class ChatWatcherWindow(QMainWindow):
         s = self.settings
         self._syncing = True
         try:
-            self.history_spin.setValue(int(s.get("history_count", 5)))
+            self.history_spin.setValue(int(s.get("history_count", 200)))
             self.notify_chk.setChecked(bool(s.get("desktop_notify", True)))
             self.sound_chk.setChecked(bool(s.get("sound_alert", True)))
             self.ontop_chk.setChecked(bool(s.get("always_on_top", False)))
@@ -5376,10 +5624,13 @@ class ChatWatcherWindow(QMainWindow):
                 cooldown_seconds=float(acc.repeat_cooldown),
                 distinct_users=acc.repeat_distinct_users,
             )
+        self._persist_settings()
+        self._update_chat_bot_chip()
 
     def _on_quick_repeat_changed(self, *_: Any) -> None:
         if self._syncing:
             return
+        sender = self.sender()
         self._syncing = True
         try:
             self.repeat_chk.setChecked(self.q_repeat_chk.isChecked())
@@ -5390,10 +5641,17 @@ class ChatWatcherWindow(QMainWindow):
         finally:
             self._syncing = False
         self._push_repeat_to_worker()
+        if sender is self.q_repeat_chk:
+            on = self.q_repeat_chk.isChecked()
+            self.show_toast("ربات پیام خودکار روشن و ذخیره شد" if on else "ربات پیام خودکار خاموش شد", "success" if on else "info")
+        elif sender is self.q_rep_dist:
+            on = self.q_rep_dist.isChecked()
+            self.show_toast("فیلتر فقط کاربران مختلف فعال شد" if on else "فیلتر فقط کاربران مختلف غیرفعال شد", "success" if on else "info")
 
     def _on_main_repeat_changed(self, *_: Any) -> None:
         if self._syncing:
             return
+        sender = self.sender()
         self._syncing = True
         try:
             self.q_repeat_chk.setChecked(self.repeat_chk.isChecked())
@@ -5404,6 +5662,12 @@ class ChatWatcherWindow(QMainWindow):
         finally:
             self._syncing = False
         self._push_repeat_to_worker()
+        if sender is self.repeat_chk:
+            on = self.repeat_chk.isChecked()
+            self.show_toast("ربات پیام خودکار روشن و ذخیره شد" if on else "ربات پیام خودکار خاموش شد", "success" if on else "info")
+        elif sender is self.repeat_distinct_chk:
+            on = self.repeat_distinct_chk.isChecked()
+            self.show_toast("فیلتر فقط کاربران مختلف فعال شد" if on else "فیلتر فقط کاربران مختلف غیرفعال شد", "success" if on else "info")
 
     def _current_session_hash(self) -> Optional[str]:
         raw_url = self.url_edit.text().strip()
@@ -5435,6 +5699,7 @@ class ChatWatcherWindow(QMainWindow):
     def _on_quick_greet_changed(self, *_: Any) -> None:
         if self._syncing:
             return
+        sender = self.sender()
         self._syncing = True
         try:
             self.greeting_chk.setChecked(self.q_greet_chk.isChecked())
@@ -5447,10 +5712,16 @@ class ChatWatcherWindow(QMainWindow):
         self._sync_greeting_ui()
         if acc.worker is not None:
             acc.worker.set_greeting(acc.greeting_enabled, acc.greeting_text)
+        self._persist_settings()
+        self._update_chat_bot_chip()
+        if sender is self.q_greet_chk:
+            on = acc.greeting_enabled
+            self.show_toast("پیام ورود خودکار روشن و ذخیره شد" if on else "پیام ورود خودکار خاموش شد", "success" if on else "info")
 
     def _on_main_greet_changed(self, *_: Any) -> None:
         if self._syncing:
             return
+        sender = self.sender()
         self._syncing = True
         try:
             self.q_greet_chk.setChecked(self.greeting_chk.isChecked())
@@ -5463,6 +5734,11 @@ class ChatWatcherWindow(QMainWindow):
         self._sync_greeting_ui()
         if acc.worker is not None:
             acc.worker.set_greeting(acc.greeting_enabled, acc.greeting_text)
+        self._persist_settings()
+        self._update_chat_bot_chip()
+        if sender is self.greeting_chk:
+            on = acc.greeting_enabled
+            self.show_toast("پیام ورود خودکار روشن و ذخیره شد" if on else "پیام ورود خودکار خاموش شد", "success" if on else "info")
 
     def _reset_greeting_for_current_session(self) -> None:
         acc = self._cur_acc
@@ -5475,6 +5751,7 @@ class ChatWatcherWindow(QMainWindow):
                 acc.worker._watcher.reset_greeting_sent()
         self._sync_greeting_ui()
         self._append_log("info", f"[{acc.label}] سابقه ارسال پیام ورود بازنشانی شد.")
+        self.show_toast("سابقه پیام ورود برای این جلسه بازنشانی شد", "success")
 
     def _on_quick_iface_changed(self, idx: int) -> None:
         if self._syncing or idx < 0:
@@ -5727,17 +6004,26 @@ class ChatWatcherWindow(QMainWindow):
         if was_vis:
             self.show()
             self._apply_window_blur()
+        if self._ui_ready and not self._syncing:
+            self._persist_settings()
+            self.show_toast("پنجره همیشه روی سایر پنجره‌ها فعال شد" if enabled else "حالت همیشه در رو غیرفعال شد", "success" if enabled else "info")
 
     def _on_sound_toggled(self, enabled: bool) -> None:
         for acc in self._accounts.values():
             if acc.worker is not None:
                 acc.worker.set_beep(enabled)
+        if self._ui_ready and not self._syncing:
+            self._persist_settings()
+            self.show_toast("صدای هشدار پیام جدید فعال و ذخیره شد" if enabled else "صدای هشدار پیام جدید غیرفعال شد", "success" if enabled else "info")
 
     def _on_log_toggled(self, enabled: bool) -> None:
         self.log_path_edit.setEnabled(enabled)
         for acc in self._accounts.values():
             if acc.worker is not None:
                 acc.worker.set_log_path(self._log_path_for_account(acc) if enabled else None)
+        if self._ui_ready and not self._syncing:
+            self._persist_settings()
+            self.show_toast("ذخیره خودکار چت‌ها در فایل فعال شد" if enabled else "ذخیره خودکار چت‌ها در فایل غیرفعال شد", "success" if enabled else "info")
 
     def _choose_log_file(self) -> None:
         path, _ = QFileDialog.getSaveFileName(self, "انتخاب فایل ذخیره چت‌ها", self.log_path_edit.text().strip() or str(DEFAULT_LOG_PATH), "Text Files (*.txt)")
@@ -5967,6 +6253,17 @@ class ChatWatcherWindow(QMainWindow):
 
         acc.pending_leave_reason = ""
         acc.last_reported_status = ""
+        acc.entry_mode = entry_mode
+        acc.repeat_live_status = {}
+        now_iran = self.automation_tab.current_iran_now() if hasattr(self, "automation_tab") else datetime.now()
+        acc.history_session_id = self.chat_history.start_or_resume_session(
+            account_id,
+            room_title=acc.room_title,
+            course_title=course_title,
+            host=host,
+            jalali_date=format_jalali_numeric(now_iran),
+            time_str=now_iran.strftime("%H:%M:%S"),
+        )
         if hasattr(self, "reports_tab"):
             self.reports_tab.start_session(
                 entry_mode=entry_mode,
@@ -6057,7 +6354,205 @@ class ChatWatcherWindow(QMainWindow):
 
     def _on_auto_notify(self, title: str, body: str) -> None:
         if self.notify_chk.isChecked() and QSystemTrayIcon.isSystemTrayAvailable():
-            self.tray.showMessage(title, body, QSystemTrayIcon.MessageIcon.Information, 4500)
+            icon_kind = (
+                QSystemTrayIcon.MessageIcon.Warning
+                if ("ناموفق" in title or "خطا" in title)
+                else QSystemTrayIcon.MessageIcon.Information
+            )
+            self.tray.showMessage(title, body, icon_kind, 5500)
+
+    def _on_auto_live_status_changed(self, account_id: str, payload: Dict[str, Any]) -> None:
+        acc = self._accounts.get(account_id)
+        if acc is not None:
+            acc.auto_live_status = dict(payload or {})
+        if account_id == self.active_account_id:
+            self._sync_chat_auto_strip()
+
+    def _sync_chat_auto_strip(self) -> None:
+        if not hasattr(self, "chat_auto_strip"):
+            return
+        acc = self._cur_acc
+        st = acc.auto_live_status or {}
+        phase = str(st.get("phase") or "off")
+        enabled = bool(st.get("enabled"))
+        if not enabled or phase in ("off", "waiting", "connected"):
+            self.chat_auto_strip.setVisible(False)
+            return
+        t = self._t()
+        text = str(st.get("text") or st.get("error") or "").strip()
+        retry_s = int(st.get("retry_secs") or 0)
+        if phase == "failed":
+            fg, bg, brd = t["danger_soft"], t["danger_bg"], t["danger_border"]
+            prefix = "✗ ورود خودکار ناموفق:"
+        elif phase == "not_open":
+            fg, bg, brd = t["warn"], t["warn_bg"], t["warn_border"]
+            prefix = "⏳ ورود خودکار:"
+        else:
+            fg, bg, brd = t["accent_soft"], t["accent_bg"], t["accent_border"]
+            prefix = "⚡ ورود خودکار:"
+        extra = f" (تلاش بعدی تا {retry_s}ث)" if retry_s > 0 and phase in ("failed", "not_open") else ""
+        self.chat_auto_lbl.setText(f"{prefix} {text}{extra}")
+        self.chat_auto_lbl.setStyleSheet(
+            f"background-color: {bg}; border: 1px solid {brd}; border-radius: 8px; "
+            f"padding: 4px 10px; font-size: 11.5px; font-weight: 600; color: {fg};"
+        )
+        self.chat_auto_strip.setVisible(True)
+
+    def _update_chat_bot_chip(self) -> None:
+        if not hasattr(self, "chat_bot_chip"):
+            return
+        acc = self._cur_acc
+        t = self._t()
+        rep_on = acc.auto_repeat
+        gr_on = acc.greeting_enabled and bool(acc.greeting_text.strip())
+        rs = acc.repeat_live_status or {}
+        rstate = str(rs.get("state") or "")
+        if not rep_on and not gr_on:
+            self.chat_bot_chip.setText("🤖 پیام خودکار: خاموش")
+            self.chat_bot_chip.setStyleSheet("")
+            return
+        if rep_on and rstate == "counting":
+            cnt = int(rs.get("count") or 0)
+            thr = int(rs.get("threshold") or acc.repeat_count)
+            txt = str(rs.get("text") or "")[:14]
+            label = f"🤖 تکرار «{txt}»: {cnt}/{thr}"
+        elif rep_on and rstate == "cooldown" and int(rs.get("cooldown_remaining") or 0) > 0:
+            label = f"⏳ مکث ربات: {int(rs['cooldown_remaining'])}ث"
+        elif rep_on and gr_on:
+            label = f"🤖 تکرار ({acc.repeat_count}×) + ورود"
+        elif rep_on:
+            label = f"🤖 تکرار خودکار ({acc.repeat_count}×)"
+        else:
+            label = "👋 پیام ورود: فعال"
+        self.chat_bot_chip.setText(label)
+        self.chat_bot_chip.setStyleSheet(
+            f"QPushButton {{ background-color: {t['accent_bg']}; border: 1px solid {t['accent_border']}; "
+            f"border-radius: 9px; padding: 2px 10px; font-size: 11px; font-weight: 700; color: {t['accent_soft']}; }}"
+        )
+
+    def _on_chat_scroll_changed(self, value: int) -> None:
+        sb = self.chat_list.verticalScrollBar()
+        at_bottom = sb.maximum() <= 0 or value >= sb.maximum() - 45
+        self._chat_pinned_to_bottom = at_bottom
+        if hasattr(self, "scroll_bottom_btn"):
+            self.scroll_bottom_btn.setVisible((not at_bottom) and self.chat_model.rowCount() > 0)
+
+    def _scroll_chat_to_bottom(self, *, force: bool = False) -> None:
+        if not force and not self._chat_pinned_to_bottom:
+            return
+        if self.chat_model.rowCount() <= 0:
+            if hasattr(self, "scroll_bottom_btn"):
+                self.scroll_bottom_btn.setVisible(False)
+            return
+        self._chat_pinned_to_bottom = True
+        if hasattr(self, "scroll_bottom_btn"):
+            self.scroll_bottom_btn.setVisible(False)
+
+        def _do_scroll() -> None:
+            if not self.chat_list.isVisible() or self.chat_model.rowCount() <= 0:
+                return
+            self.chat_list.doItemsLayout()
+            self.chat_list.scrollToBottom()
+            sb = self.chat_list.verticalScrollBar()
+            sb.setValue(sb.maximum())
+
+        _do_scroll()
+        QTimer.singleShot(0, _do_scroll)
+        QTimer.singleShot(50, _do_scroll)
+
+    def _open_old_chats_dialog(self) -> None:
+        acc = self._cur_acc
+        sessions = self.chat_history.get_sessions(acc.account_id)
+        t = self._t()
+        dlg = QDialog(self)
+        dlg.setWindowTitle(f"چت‌های قدیمی — {acc.label}")
+        dlg.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
+        dlg.resize(740, 520)
+        bg = "#121212" if self.theme_name == "dark" else "#F8FAFC"
+        dlg.setStyleSheet(
+            f"QDialog {{ background-color: {bg}; color: {t['text']}; }}"
+            f"QListWidget, QTextBrowser {{ background-color: {t['input_bg']}; border: 1px solid {t['input_border']}; border-radius: 10px; color: {t['text']}; padding: 6px; }}"
+            f"QPushButton {{ background-color: {t['btn_bg']}; border: 1px solid {t['btn_border']}; border-radius: 8px; padding: 5px 12px; color: {t['text']}; }}"
+        )
+        root = QVBoxLayout(dlg)
+        root.setContentsMargins(14, 14, 14, 14)
+        root.setSpacing(10)
+
+        hdr = QHBoxLayout()
+        hl = QLabel(f"تاریخچه جلسات چت ذخیره‌شده ({len(sessions)} جلسه)")
+        hl.setStyleSheet("font-size: 14px; font-weight: 700;")
+        load_btn = QPushButton("نمایش این جلسه در چت اصلی")
+        clr_btn = QPushButton("پاک کردن کل تاریخچه")
+        hdr.addWidget(hl, 1)
+        hdr.addWidget(load_btn)
+        hdr.addWidget(clr_btn)
+        root.addLayout(hdr)
+
+        body = QHBoxLayout()
+        body.setSpacing(10)
+        sess_list = QListWidget()
+        sess_list.setFixedWidth(250)
+        preview = QTextBrowser()
+        body.addWidget(sess_list)
+        body.addWidget(preview, 1)
+        root.addLayout(body, 1)
+
+        if not sessions:
+            preview.setPlainText("هنوز تاریخچه چتی برای این اکانت ذخیره نشده است. با ورود به کلاس، پیام‌ها خودکار ذخیره می‌شوند.")
+            load_btn.setEnabled(False)
+            clr_btn.setEnabled(False)
+        else:
+            for s in sessions:
+                item_lbl = f"{s['title']}\n{s['jalali_date']} • {s['started_at']} ({s['message_count']} پیام)"
+                li = QListWidgetItem(item_lbl)
+                li.setData(Qt.ItemDataRole.UserRole, s["id"])
+                sess_list.addItem(li)
+
+            def _render_selected(row: int) -> None:
+                if row < 0 or row >= sess_list.count():
+                    return
+                sid = str(sess_list.item(row).data(Qt.ItemDataRole.UserRole) or "")
+                msgs = self.chat_history.get_session_messages(acc.account_id, sid)
+                lines = []
+                for m in msgs:
+                    snd = html.escape(str(m.get("sender") or ""))
+                    txt = html.escape(str(m.get("text") or ""))
+                    tm = html.escape(str(m.get("when_str") or ""))
+                    lines.append(f'<div style="margin-bottom:6px;"><span style="color:#94A3B8">[{tm}]</span> <b>{snd}:</b> {txt}</div>')
+                preview.setHtml("".join(lines) or "پیامی ثبت نشده است.")
+
+            def _load_into_main() -> None:
+                row = sess_list.currentRow()
+                if row < 0:
+                    return
+                sid = str(sess_list.item(row).data(Qt.ItemDataRole.UserRole) or "")
+                msgs = self.chat_history.get_session_messages(acc.account_id, sid)
+                if msgs:
+                    acc.messages = msgs
+                    self._rerender_messages()
+                    self._update_counts()
+                    self._scroll_chat_to_bottom(force=True)
+                    dlg.accept()
+
+            def _clear_all() -> None:
+                ans = QMessageBox.question(
+                    dlg,
+                    "پاک کردن تاریخچه چت",
+                    "تمام چت‌های قدیمی ذخیره‌شده برای این اکانت پاک شود؟",
+                )
+                if ans == QMessageBox.StandardButton.Yes:
+                    self.chat_history.clear_account_history(acc.account_id)
+                    sess_list.clear()
+                    preview.setPlainText("تاریخچه چت این اکانت پاک شد.")
+                    load_btn.setEnabled(False)
+                    clr_btn.setEnabled(False)
+
+            sess_list.currentRowChanged.connect(_render_selected)
+            load_btn.clicked.connect(_load_into_main)
+            clr_btn.clicked.connect(_clear_all)
+            sess_list.setCurrentRow(0)
+
+        dlg.exec()
 
     def _on_worker_finished(self, account_id: str, run_id: str) -> None:
         acc = self._accounts.get(account_id)
@@ -6139,6 +6634,8 @@ class ChatWatcherWindow(QMainWindow):
             self._update_tray_badge()
             if hasattr(self, "automation_tab") and self.automation_tab._sub_pages.currentIndex() == 3:
                 self.automation_tab.refresh_all_accounts_overview()
+            if state == "error" and acc.entry_mode == "auto" and hasattr(self, "automation_tab"):
+                self.automation_tab.notify_connection_failed(account_id, str(payload.get("text") or "خطای اتصال اتاق"))
             if hasattr(self, "reports_tab") and state != acc.last_reported_status:
                 acc.last_reported_status = state
                 ev_map = {
@@ -6182,6 +6679,8 @@ class ChatWatcherWindow(QMainWindow):
                     self.title_lbl.setText(room)
                     self.setWindowTitle(f"{room} ({acc.label}) — {APP_NAME}" if len(self._account_order) > 1 else f"{room} — {APP_NAME}")
                 self._rebuild_account_switchers()
+                if acc.history_session_id:
+                    self.chat_history.update_session_title(account_id, acc.history_session_id, room)
             if hasattr(self, "reports_tab"):
                 self.reports_tab.update_active_meta(
                     room_title=room or None,
@@ -6238,14 +6737,44 @@ class ChatWatcherWindow(QMainWindow):
         elif event_type == "log":
             self._append_log(payload.get("level", "info"), f"{tag}{payload.get('text', '')}")
 
+        elif event_type == "repeat_status":
+            acc.repeat_live_status = dict(payload or {})
+            if is_active_view:
+                self._update_chat_bot_chip()
+
         elif event_type == "greeting_sent":
             sh = str(payload.get("session_hash") or "")
             if sh and sh not in acc.greeted_hashes:
                 acc.greeted_hashes.append(sh)
                 acc.greeted_hashes = acc.greeted_hashes[-50:]
                 self._persist_settings()
+            bot_msg = {
+                "pod_id": str(payload.get("pod_id") or ""),
+                "pod_name": str(payload.get("pod_name") or ""),
+                "when_str": datetime.now().strftime("%H:%M:%S"),
+                "sender": "پیام ورود خودکار",
+                "from_pid": "bot_greeting",
+                "recipient": "",
+                "type": 4,
+                "label": "پیام ورود",
+                "text": str(payload.get("text") or ""),
+                "is_history": False,
+                "is_me": False,
+                "is_auto_bot": True,
+                "account_id": account_id,
+            }
+            acc.messages.append(bot_msg)
+            if acc.history_session_id:
+                self.chat_history.append_message(account_id, acc.history_session_id, bot_msg)
             if is_active_view:
                 self._sync_greeting_ui()
+                self._update_chat_bot_chip()
+                if self._matches_filter(bot_msg):
+                    self.empty_lbl.setVisible(False)
+                    self.chat_list.setVisible(True)
+                    self.chat_model.append_item(bot_msg)
+                    if self.autoscroll_chk.isChecked():
+                        self._scroll_chat_to_bottom(force=False)
             if hasattr(self, "reports_tab"):
                 self.reports_tab.record_message(
                     "greeting",
@@ -6258,6 +6787,32 @@ class ChatWatcherWindow(QMainWindow):
 
         elif event_type == "auto_sent":
             acc.auto_sent_count += 1
+            bot_msg = {
+                "pod_id": str(payload.get("pod_id") or ""),
+                "pod_name": str(payload.get("pod_name") or ""),
+                "when_str": datetime.now().strftime("%H:%M:%S"),
+                "sender": "ربات تکرار خودکار",
+                "from_pid": "bot_repeat",
+                "recipient": "",
+                "type": 4,
+                "label": f"ربات تکرار ({payload.get('count', 3)}×)",
+                "text": str(payload.get("text") or ""),
+                "is_history": False,
+                "is_me": False,
+                "is_auto_bot": True,
+                "account_id": account_id,
+            }
+            acc.messages.append(bot_msg)
+            if acc.history_session_id:
+                self.chat_history.append_message(account_id, acc.history_session_id, bot_msg)
+            if is_active_view:
+                self._update_chat_bot_chip()
+                if self._matches_filter(bot_msg):
+                    self.empty_lbl.setVisible(False)
+                    self.chat_list.setVisible(True)
+                    self.chat_model.append_item(bot_msg)
+                    if self.autoscroll_chk.isChecked():
+                        self._scroll_chat_to_bottom(force=False)
             if hasattr(self, "reports_tab"):
                 self.reports_tab.record_message(
                     "auto_repeat",
@@ -6279,6 +6834,8 @@ class ChatWatcherWindow(QMainWindow):
             msg_copy = dict(payload)
             msg_copy["account_id"] = account_id
             acc.messages.append(msg_copy)
+            if acc.history_session_id:
+                self.chat_history.append_message(account_id, acc.history_session_id, msg_copy)
             is_history = bool(msg_copy.get("is_history"))
             is_me = bool(msg_copy.get("is_me"))
             if not is_history:
@@ -6311,13 +6868,11 @@ class ChatWatcherWindow(QMainWindow):
             if is_active_view:
                 self._update_counts()
                 if self._matches_filter(msg_copy):
-                    sb = self.chat_list.verticalScrollBar()
-                    at_bottom = sb.value() >= sb.maximum() - 40
                     self.empty_lbl.setVisible(False)
                     self.chat_list.setVisible(True)
                     self.chat_model.append_item(msg_copy)
-                    if self.autoscroll_chk.isChecked() and at_bottom:
-                        self.chat_list.scrollToBottom()
+                    if self.autoscroll_chk.isChecked() and (self._chat_pinned_to_bottom or self.pages.currentIndex() != 0):
+                        self._scroll_chat_to_bottom(force=True)
 
     # ------------------------------------------------------------------ Shared Images / Screen Share (Per-Account)
     def _update_share_nav_badge(self) -> None:
@@ -6357,19 +6912,29 @@ class ChatWatcherWindow(QMainWindow):
         item["account_id"] = acc.account_id
         iid = str(item.get("id") or f"img_{uuid.uuid4().hex[:8]}")
         item["id"] = iid
+        # Reject corrupt/empty images before touching gallery so valid photos never get hidden
+        if pixmap_from_item(item).isNull():
+            return
 
-        # Replace existing item with identical id (e.g., refreshed whiteboard page / PDF re-render)
+        # Replace existing item with identical id while preserving original arrival sequence
         replaced = False
         for i, old in enumerate(acc.shared_images):
             if str(old.get("id") or "") == iid:
+                item["seq"] = int(old.get("seq") or i)
+                item["received_at_ms"] = int(old.get("received_at_ms") or int(time.time() * 1000))
                 acc.shared_images[i] = item
                 replaced = True
                 break
         if not replaced:
+            acc.shared_seq += 1
+            item["seq"] = acc.shared_seq
+            item["received_at_ms"] = int(time.time() * 1000)
             acc.shared_images.append(item)
-            if len(acc.shared_images) > 50:
-                del acc.shared_images[:-50]
-        acc.active_shared_id = iid
+            if len(acc.shared_images) > 60:
+                del acc.shared_images[:-60]
+        follow = (not hasattr(self, "share_tab")) or self.share_tab.follow_instructor or not acc.active_shared_id
+        if follow:
+            acc.active_shared_id = iid
 
         viewing_shared = (
             is_active_view
@@ -6453,6 +7018,7 @@ class ChatWatcherWindow(QMainWindow):
                 acc.worker.set_receive_screen_share(bool(enabled))
         self._persist_settings()
         self._append_log("info", "دریافت اشتراک صفحه زنده استاد فعال شد." if enabled else "دریافت اشتراک صفحه زنده استاد غیرفعال شد.")
+        self.show_toast("دریافت اشتراک صفحه زنده استاد فعال شد" if enabled else "دریافت اشتراک صفحه زنده استاد غیرفعال شد", "success" if enabled else "info")
 
     def _on_share_snapshot_requested(self) -> None:
         if not hasattr(self, "share_tab"):
@@ -6476,6 +7042,9 @@ class ChatWatcherWindow(QMainWindow):
             "when_str": ts,
             "is_live": False,
         }
+        acc.shared_seq += 1
+        snap_item["seq"] = acc.shared_seq
+        snap_item["received_at_ms"] = int(time.time() * 1000)
         acc.shared_images.append(snap_item)
         if len(acc.shared_images) > 50:
             del acc.shared_images[:-50]
@@ -6852,7 +7421,7 @@ class ChatWatcherWindow(QMainWindow):
                 else "هنوز پیامی دریافت نشده است.\nاز بخش «اتصال و تایمر» لینک کلاس را وارد کرده و متصل شوید."
             )
         elif self.autoscroll_chk.isChecked():
-            self.chat_list.scrollToBottom()
+            self._scroll_chat_to_bottom(force=True)
 
     # ------------------------------------------------------------------ Tray / Lifecycle
     def _minimize_to_tray(self) -> None:
@@ -6925,6 +7494,7 @@ class ChatWatcherWindow(QMainWindow):
         if hasattr(self, "automation_tab"):
             self.automation_tab.shutdown()
         self._shutdown_adapter_workers()
+        self.chat_history.save(force=True)
         self._persist_settings()
         if self._disconnect_all_running_accounts(reason="خروج از برنامه"):
             QTimer.singleShot(3000, QApplication.quit)
@@ -6956,6 +7526,7 @@ class ChatWatcherWindow(QMainWindow):
         if hasattr(self, "automation_tab"):
             self.automation_tab.shutdown()
         self._shutdown_adapter_workers()
+        self.chat_history.save(force=True)
         self._persist_settings()
         if self._any_account_running() and not self._force_quit:
             self._force_quit = True

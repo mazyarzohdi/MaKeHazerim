@@ -337,8 +337,7 @@ class VadanaClient {
     return courses;
   }
 
-  Future<String> resolveJoinUrl(CourseInfo course) async {
-    if (course.joinUrl.isNotEmpty) return course.joinUrl;
+  Future<List<String>> _extractJoinUrlsFromCoursePage(CourseInfo course) async {
     final resp = await http.request('GET', course.url, timeout: const Duration(seconds: 20));
     if (resp.statusCode >= 400) {
       throw Exception('خطا در باز کردن صفحه درس (HTTP ${resp.statusCode})');
@@ -349,39 +348,52 @@ class VadanaClient {
     }
     final doc = html_parser.parse(resp.bodyText);
     final baseUri = Uri.parse(resp.finalUrl);
+    final urls = <String>[];
+    void addUrl(String rawHref) {
+      if (rawHref.trim().isEmpty) return;
+      final full = baseUri.resolve(decodeHtmlEntities(rawHref)).toString();
+      if (!urls.contains(full)) urls.add(full);
+    }
+
     for (final a in doc.querySelectorAll('a[href]')) {
       final h = a.attributes['href'] ?? '';
       if (h.toLowerCase().contains('adobevc/join.php')) {
-        course.joinUrl = baseUri.resolve(h).toString();
-        return course.joinUrl;
+        addUrl(h);
       }
     }
     for (final a in doc.querySelectorAll('a[href]')) {
       final h = a.attributes['href'] ?? '';
-      if (h.toLowerCase().contains('adobeconnect') && h.toLowerCase().contains('view.php')) {
-        course.joinUrl = baseUri.resolve(h).toString();
-        return course.joinUrl;
+      final hl = h.toLowerCase();
+      if (hl.contains('adobeconnect') && (hl.contains('view.php') || hl.contains('join.php'))) {
+        addUrl(h);
       }
     }
-    course.joinUrl = '$baseUrl/local/adobevc/join.php?courseid=${course.courseId}';
-    return course.joinUrl;
+    final fallback = '$baseUrl/local/adobevc/join.php?courseid=${course.courseId}';
+    if (!urls.contains(fallback)) urls.add(fallback);
+    if (urls.isNotEmpty) course.joinUrl = urls.first;
+    return urls;
   }
 
-  /// Returns (url, status) where status is 'ok', 'not_open', or 'session_expired'.
-  Future<({String? url, String status})> tryGetAdobeConnectUrl(CourseInfo course) async {
-    String joinUrl;
-    try {
-      joinUrl = await resolveJoinUrl(course);
-    } catch (e) {
-      if (e.toString().contains('SESSION_EXPIRED')) {
-        return (url: null, status: 'session_expired');
-      }
-      rethrow;
-    }
+  Future<String> resolveJoinUrl(CourseInfo course, {bool forceRefresh = false}) async {
+    if (course.joinUrl.isNotEmpty && !forceRefresh) return course.joinUrl;
+    final urls = await _extractJoinUrlsFromCoursePage(course);
+    return urls.first;
+  }
 
+  static bool isAdobeSessionUrl(String url) {
+    final low = url.toLowerCase();
+    if (!low.contains('session=')) return false;
+    if (low.contains('/login/') || low.contains('/local/vadanalogin/')) return false;
+    return low.startsWith('http://') || low.startsWith('https://');
+  }
+
+  Future<({String? url, String status})> _followJoinEndpoint(
+    String joinUrl,
+    String referer,
+  ) async {
     var curUrl = joinUrl;
-    var ref = course.url;
-    for (var i = 0; i < 6; i++) {
+    var ref = referer;
+    for (var i = 0; i < 8; i++) {
       final resp = await http.request(
         'GET',
         curUrl,
@@ -393,8 +405,7 @@ class VadanaClient {
       if (const {301, 302, 303, 307, 308}.contains(resp.statusCode) && loc.isNotEmpty) {
         final absLoc = Uri.parse(curUrl).resolve(loc).toString();
         final lowLoc = absLoc.toLowerCase();
-        if (lowLoc.contains('session=') &&
-            (lowLoc.contains('vadavc') || lowLoc.contains('iau.ir'))) {
+        if (isAdobeSessionUrl(absLoc)) {
           return (url: absLoc, status: 'ok');
         }
         if (lowLoc.contains('/login/') || lowLoc.contains('/local/vadanalogin/')) {
@@ -418,9 +429,71 @@ class VadanaClient {
               caseSensitive: false)
           .firstMatch(resp.bodyText);
       if (mAc != null) {
-        return (url: decodeHtmlEntities(mAc.group(0)!), status: 'ok');
+        final cand = decodeHtmlEntities(mAc.group(0)!);
+        if (isAdobeSessionUrl(cand)) return (url: cand, status: 'ok');
+      }
+      final mMeta = RegExp(
+        r'''<meta[^>]+http-equiv=["']?refresh["']?[^>]+content=["'][^"']*url=([^"'>;\s]+)''',
+        caseSensitive: false,
+      ).firstMatch(resp.bodyText);
+      if (mMeta != null) {
+        final nxt = Uri.parse(curUrl).resolve(decodeHtmlEntities(mMeta.group(1)!)).toString();
+        if (isAdobeSessionUrl(nxt)) return (url: nxt, status: 'ok');
+        if (nxt != curUrl) {
+          ref = curUrl;
+          curUrl = nxt;
+          continue;
+        }
+      }
+      if (curUrl.toLowerCase().contains('adobeconnect') &&
+          curUrl.toLowerCase().contains('view.php')) {
+        final mBtn = RegExp(
+          r'''href=["']([^"']*(?:adobeconnect/join\.php|adobevc/join\.php|launch\.php)[^"']*)["']''',
+          caseSensitive: false,
+        ).firstMatch(resp.bodyText);
+        if (mBtn != null) {
+          final nxt = Uri.parse(curUrl).resolve(decodeHtmlEntities(mBtn.group(1)!)).toString();
+          if (nxt != curUrl) {
+            ref = curUrl;
+            curUrl = nxt;
+            continue;
+          }
+        }
       }
       return (url: null, status: 'not_open');
+    }
+    return (url: null, status: 'not_open');
+  }
+
+  /// Returns (url, status) where status is 'ok', 'not_open', or 'session_expired'.
+  Future<({String? url, String status})> tryGetAdobeConnectUrl(CourseInfo course) async {
+    final tried = <String>[];
+    if (course.joinUrl.isNotEmpty) {
+      final firstRes = await _followJoinEndpoint(course.joinUrl, course.url);
+      if (firstRes.status == 'ok' || firstRes.status == 'session_expired') {
+        return firstRes;
+      }
+      tried.add(course.joinUrl);
+    }
+
+    List<String> candidates;
+    try {
+      candidates = await _extractJoinUrlsFromCoursePage(course);
+    } catch (e) {
+      if (e.toString().contains('SESSION_EXPIRED')) {
+        return (url: null, status: 'session_expired');
+      }
+      rethrow;
+    }
+
+    for (final cand in candidates) {
+      if (tried.contains(cand)) continue;
+      final res = await _followJoinEndpoint(cand, course.url);
+      if (res.status == 'ok' && res.url != null) {
+        course.joinUrl = cand;
+        return res;
+      }
+      if (res.status == 'session_expired') return res;
     }
     return (url: null, status: 'not_open');
   }

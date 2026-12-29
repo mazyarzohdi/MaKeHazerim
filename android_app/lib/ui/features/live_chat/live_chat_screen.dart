@@ -38,6 +38,35 @@ class _LiveChatScreenState extends State<LiveChatScreen> {
   final ScrollController _scrollCtrl = ScrollController();
   bool _showSearch = false;
   bool _showEmoji = false;
+  bool _showScrollToBottom = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _scrollCtrl.addListener(_onScroll);
+  }
+
+  void _onScroll() {
+    if (!_scrollCtrl.hasClients) return;
+    // Because ListView has reverse: true, offset 0 is the BOTTOM (newest message).
+    final shouldShow = _scrollCtrl.offset > 140;
+    if (shouldShow != _showScrollToBottom) {
+      setState(() => _showScrollToBottom = shouldShow);
+    }
+  }
+
+  void _scrollToBottom({bool animate = true}) {
+    if (!_scrollCtrl.hasClients) return;
+    if (animate) {
+      _scrollCtrl.animateTo(
+        0.0,
+        duration: const Duration(milliseconds: 220),
+        curve: Curves.easeOut,
+      );
+    } else {
+      _scrollCtrl.jumpTo(0.0);
+    }
+  }
 
   static const List<String> _quickReplies = [
     'سلام استاد، خسته نباشید',
@@ -60,6 +89,7 @@ class _LiveChatScreenState extends State<LiveChatScreen> {
 
   @override
   void dispose() {
+    _scrollCtrl.removeListener(_onScroll);
     _msgCtrl.dispose();
     _searchCtrl.dispose();
     _scrollCtrl.dispose();
@@ -74,20 +104,146 @@ class _LiveChatScreenState extends State<LiveChatScreen> {
     if (ok) {
       _msgCtrl.clear();
       setState(() => _showEmoji = false);
-      Future<void>.delayed(const Duration(milliseconds: 100), () {
-        if (_scrollCtrl.hasClients) {
-          _scrollCtrl.animateTo(
-            _scrollCtrl.position.maxScrollExtent,
-            duration: const Duration(milliseconds: 220),
-            curve: Curves.easeOut,
-          );
-        }
+      Future<void>.delayed(const Duration(milliseconds: 80), () {
+        if (mounted) _scrollToBottom(animate: true);
       });
     } else {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('ابتدا از آیکون تنظیمات اتصال به کلاس متصل شوید.')),
       );
     }
+  }
+
+  void _showOldChatsSheet(AppController c, AppPalette p) {
+    HapticFeedback.lightImpact();
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: p.bgElevated,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (ctx) => ListenableBuilder(
+        listenable: c,
+        builder: (ctx, _) {
+          final sessions = c.getOldChatSessions();
+          return SafeArea(
+            top: false,
+            child: SizedBox(
+              height: MediaQuery.sizeOf(ctx).height * 0.68,
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Center(
+                      child: Container(
+                        width: 38,
+                        height: 4,
+                        decoration: BoxDecoration(
+                          color: p.textMuted.withValues(alpha: 0.35),
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 14),
+                    Row(
+                      children: [
+                        Icon(Icons.history_rounded, color: p.accent, size: 20),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            'چت‌های قدیمی (${toPersianDigits(sessions.length)} جلسه)',
+                            style: TextStyle(
+                              color: p.textPrimary,
+                              fontSize: 15,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                        ),
+                        if (sessions.isNotEmpty)
+                          TextButton(
+                            onPressed: () async {
+                              await c.clearSavedChatHistory();
+                              if (ctx.mounted) Navigator.of(ctx).pop();
+                            },
+                            child: Text(
+                              'پاک کردن تاریخچه',
+                              style: TextStyle(color: p.danger, fontSize: 12),
+                            ),
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    Expanded(
+                      child: sessions.isEmpty
+                          ? Center(
+                              child: Text(
+                                'هنوز چت ذخیره‌شده‌ای وجود ندارد.\nپس از اتصال به کلاس، پیام‌ها خودکار ذخیره می‌شوند.',
+                                textAlign: TextAlign.center,
+                                style: TextStyle(color: p.textMuted, fontSize: 12.5, height: 1.6),
+                              ),
+                            )
+                          : ListView.separated(
+                              itemCount: sessions.length,
+                              separatorBuilder: (_, _) => const SizedBox(height: 8),
+                              itemBuilder: (_, i) {
+                                final s = sessions[i];
+                                return GlassCard(
+                                  palette: p,
+                                  radius: 14,
+                                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                                  child: InkWell(
+                                    onTap: () {
+                                      c.loadOldChatSessionIntoFeed(s.id);
+                                      Navigator.of(ctx).pop();
+                                      Future<void>.delayed(
+                                        const Duration(milliseconds: 80),
+                                        () {
+                                          if (mounted) _scrollToBottom(animate: false);
+                                        },
+                                      );
+                                    },
+                                    child: Row(
+                                      children: [
+                                        Expanded(
+                                          child: Column(
+                                            crossAxisAlignment: CrossAxisAlignment.start,
+                                            children: [
+                                              Text(
+                                                s.title,
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: TextStyle(
+                                                  color: p.textPrimary,
+                                                  fontSize: 13.5,
+                                                  fontWeight: FontWeight.w700,
+                                                ),
+                                              ),
+                                              const SizedBox(height: 3),
+                                              Text(
+                                                '${toPersianDigits(s.jalaliDate)} • ${toPersianDigits(s.startedAt)} • ${toPersianDigits(s.messageCount)} پیام',
+                                                style: TextStyle(color: p.textMuted, fontSize: 11.5),
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                        Icon(Icons.chevron_left_rounded, color: p.accent, size: 20),
+                                      ],
+                                    ),
+                                  ),
+                                );
+                              },
+                            ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+    );
   }
 
   @override
@@ -224,6 +380,27 @@ class _LiveChatScreenState extends State<LiveChatScreen> {
           onOpenFullMedia: widget.onOpenClassMedia,
         ),
 
+        // 2.5 Live Auto-Join Status Alert Strip (when attempting, waiting for professor, or failed)
+        if (rt.config.automationEnabled &&
+            (rt.autoJoinPhase == 'attempting' ||
+                rt.autoJoinPhase == 'not_open' ||
+                rt.autoJoinPhase == 'failed'))
+          _LiveAutoJoinBanner(
+            runtime: rt,
+            palette: p,
+            onRetry: () => c.retryActiveAutoJoinNow(rt.config.id),
+            onOpenAutomation: () => c.selectTab(2),
+          ),
+
+        // 2.6 Compact Live Auto-Message Status Pill (shows auto-repeat / greeting state clearly)
+        if (rt.config.autoRepeat ||
+            (rt.config.greetingEnabled && rt.config.greetingText.trim().isNotEmpty))
+          _LiveBotStatusStrip(
+            runtime: rt,
+            palette: p,
+            onTap: widget.onOpenConnection,
+          ),
+
         // 3. Whisper-Quiet Text-Only Filter Tabs with Solar Gold Underline
         Container(
           height: 40,
@@ -270,6 +447,15 @@ class _LiveChatScreenState extends State<LiveChatScreen> {
               FrostedIconButton(
                 palette: p,
                 bare: true,
+                icon: Icons.history_rounded,
+                tooltip: 'چت‌های قدیمی',
+                size: 36,
+                active: c.getOldChatSessions().isNotEmpty,
+                onTap: () => _showOldChatsSheet(c, p),
+              ),
+              FrostedIconButton(
+                palette: p,
+                bare: true,
                 icon: _showSearch ? Icons.close_rounded : Icons.search_rounded,
                 tooltip: 'جستجو در چت',
                 size: 36,
@@ -289,7 +475,7 @@ class _LiveChatScreenState extends State<LiveChatScreen> {
                   palette: p,
                   bare: true,
                   icon: Icons.delete_sweep_outlined,
-                  tooltip: 'پاک کردن نمایش چت',
+                  tooltip: 'پاک کردن نمایش صفحه (تاریخچه حفظ می‌شود)',
                   size: 36,
                   onTap: () => c.clearChatFeed(rt.config.id),
                 ),
@@ -313,7 +499,8 @@ class _LiveChatScreenState extends State<LiveChatScreen> {
             ),
           ),
 
-        // 4. Airy Borderless Messages Stream
+        // 4. Airy Borderless Messages Stream (bottom-anchored with reverse: true so
+        // returning from any other tab ALWAYS starts at the newest messages at the bottom!)
         Expanded(
           child: messages.isEmpty
               ? _EmptyChatHero(
@@ -323,24 +510,75 @@ class _LiveChatScreenState extends State<LiveChatScreen> {
                   onOpenConnection: widget.onOpenConnection,
                   onOpenAutomation: () => c.selectTab(2),
                 )
-              : ListView.builder(
-                  controller: _scrollCtrl,
-                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 14),
-                  itemCount: messages.length,
-                  itemBuilder: (ctx, i) {
-                    final m = messages[i];
-                    if (m.isAutoBot) {
-                      return _AutoBotInlinePill(key: ValueKey(m.id), message: m, palette: p);
-                    }
-                    final senderColor =
-                        _senderColors[m.sender.hashCode.abs() % _senderColors.length];
-                    return _ChatBubble(
-                      key: ValueKey(m.id),
-                      message: m,
-                      palette: p,
-                      senderColor: senderColor,
-                    );
-                  },
+              : Stack(
+                  children: [
+                    ListView.builder(
+                      controller: _scrollCtrl,
+                      reverse: true,
+                      padding: const EdgeInsets.fromLTRB(16, 12, 16, 14),
+                      itemCount: messages.length,
+                      itemBuilder: (ctx, i) {
+                        final m = messages[messages.length - 1 - i];
+                        if (m.isSessionDivider) {
+                          return _SessionDividerPill(
+                            key: ValueKey('${m.id}_$i'),
+                            message: m,
+                            palette: p,
+                          );
+                        }
+                        if (m.isAutoBot) {
+                          return _AutoBotInlinePill(
+                            key: ValueKey('${m.id}_$i'),
+                            message: m,
+                            palette: p,
+                          );
+                        }
+                        final senderColor =
+                            _senderColors[m.sender.hashCode.abs() % _senderColors.length];
+                        return _ChatBubble(
+                          key: ValueKey('${m.id}_$i'),
+                          message: m,
+                          palette: p,
+                          senderColor: senderColor,
+                        );
+                      },
+                    ),
+                    if (_showScrollToBottom)
+                      Positioned(
+                        bottom: 12,
+                        left: 16,
+                        child: Material(
+                          color: p.accent,
+                          borderRadius: BorderRadius.circular(999),
+                          elevation: 4,
+                          child: InkWell(
+                            borderRadius: BorderRadius.circular(999),
+                            onTap: () {
+                              HapticFeedback.selectionClick();
+                              _scrollToBottom(animate: true);
+                            },
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(Icons.arrow_downward_rounded, size: 15, color: p.onAccent),
+                                  const SizedBox(width: 4),
+                                  Text(
+                                    'آخرین پیام‌ها',
+                                    style: TextStyle(
+                                      color: p.onAccent,
+                                      fontSize: 11.5,
+                                      fontWeight: FontWeight.w800,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                  ],
                 ),
         ),
 
@@ -505,6 +743,193 @@ class _MinimalFilterTab extends StatelessWidget {
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+class _SessionDividerPill extends StatelessWidget {
+  const _SessionDividerPill({
+    super.key,
+    required this.message,
+    required this.palette,
+  });
+
+  final ChatMessage message;
+  final AppPalette palette;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 12),
+      child: Row(
+        children: [
+          Expanded(child: Divider(height: 1, color: palette.hairline)),
+          Container(
+            margin: const EdgeInsets.symmetric(horizontal: 10),
+            padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 4),
+            decoration: BoxDecoration(
+              color: palette.inputBg,
+              borderRadius: BorderRadius.circular(999),
+              border: Border.all(color: palette.cardBorder),
+            ),
+            child: Text(
+              message.text,
+              style: TextStyle(
+                color: palette.textSecondary,
+                fontSize: 11,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ),
+          Expanded(child: Divider(height: 1, color: palette.hairline)),
+        ],
+      ),
+    );
+  }
+}
+
+class _LiveAutoJoinBanner extends StatelessWidget {
+  const _LiveAutoJoinBanner({
+    required this.runtime,
+    required this.palette,
+    required this.onRetry,
+    required this.onOpenAutomation,
+  });
+
+  final AccountRuntime runtime;
+  final AppPalette palette;
+  final VoidCallback onRetry;
+  final VoidCallback onOpenAutomation;
+
+  @override
+  Widget build(BuildContext context) {
+    final isFailed = runtime.autoJoinPhase == 'failed';
+    final isNotOpen = runtime.autoJoinPhase == 'not_open';
+    final fg = isFailed ? palette.danger : (isNotOpen ? palette.warn : palette.accent);
+    final bg = isFailed ? palette.dangerBg : (isNotOpen ? palette.warnBg : palette.accentBg);
+    final brd = isFailed ? palette.dangerBorder : (isNotOpen ? palette.warnBorder : palette.accentBorder);
+    final retryRem = runtime.autoJoinNextRetryAt != null
+        ? runtime.autoJoinNextRetryAt!.difference(DateTime.now()).inSeconds.clamp(0, 999)
+        : 0;
+    final retryTxt = retryRem > 0 ? ' • تلاش مجدد تا ${toPersianDigits(retryRem)}ث' : '';
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+        decoration: BoxDecoration(
+          color: bg,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: brd),
+        ),
+        child: Row(
+          children: [
+            Icon(
+              isFailed
+                  ? Icons.error_outline_rounded
+                  : (isNotOpen ? Icons.hourglass_top_rounded : Icons.bolt_rounded),
+              size: 17,
+              color: fg,
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                '${runtime.autoJoinMessage}$retryTxt',
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(color: fg, fontSize: 11.5, fontWeight: FontWeight.w700),
+              ),
+            ),
+            const SizedBox(width: 6),
+            GestureDetector(
+              onTap: onRetry,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                child: Text(
+                  'تلاش',
+                  style: TextStyle(color: palette.textPrimary, fontSize: 11.5, fontWeight: FontWeight.w800),
+                ),
+              ),
+            ),
+            GestureDetector(
+              onTap: onOpenAutomation,
+              child: Icon(Icons.open_in_new_rounded, size: 16, color: fg),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _LiveBotStatusStrip extends StatelessWidget {
+  const _LiveBotStatusStrip({
+    required this.runtime,
+    required this.palette,
+    required this.onTap,
+  });
+
+  final AccountRuntime runtime;
+  final AppPalette palette;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final cfg = runtime.config;
+    final rs = runtime.repeatLiveStatus;
+    final state = (rs['state'] ?? '').toString();
+    String label;
+    if (cfg.autoRepeat && state == 'counting') {
+      final cnt = (rs['count'] as num?)?.toInt() ?? 0;
+      final thr = (rs['threshold'] as num?)?.toInt() ?? cfg.repeatCount;
+      final txt = (rs['text'] ?? '').toString();
+      final shortTxt = txt.length > 16 ? '${txt.substring(0, 15)}…' : txt;
+      label = 'ربات تکرار در حال شمارش «$shortTxt»: ${toPersianDigits(cnt)} از ${toPersianDigits(thr)}';
+    } else if (cfg.autoRepeat &&
+        state == 'cooldown' &&
+        ((rs['cooldown_remaining'] as num?)?.toInt() ?? 0) > 0) {
+      label =
+          'ربات تکرار در حالت مکث (${toPersianDigits((rs['cooldown_remaining'] as num).toInt())} ثانیه)';
+    } else if (cfg.autoRepeat && cfg.greetingEnabled) {
+      label = 'پیام خودکار فعال: تکرار (${toPersianDigits(cfg.repeatCount)}×) + پیام ورود';
+    } else if (cfg.autoRepeat) {
+      label = 'ربات تکرار خودکار فعال (${toPersianDigits(cfg.repeatCount)} تکرار در ${toPersianDigits(cfg.repeatWindow)}ث)';
+    } else {
+      label = 'پیام ورود یک‌بار فعال: «${cfg.greetingText}»';
+    }
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 0, 16, 6),
+      child: GestureDetector(
+        onTap: onTap,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
+          decoration: BoxDecoration(
+            color: palette.accentBg,
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: palette.accentBorder.withValues(alpha: 0.45)),
+          ),
+          child: Row(
+            children: [
+              Icon(Icons.smart_toy_outlined, size: 15, color: palette.accent),
+              const SizedBox(width: 7),
+              Expanded(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: palette.accentSoft,
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+              Icon(Icons.tune_rounded, size: 14, color: palette.accent),
+            ],
+          ),
+        ),
       ),
     );
   }

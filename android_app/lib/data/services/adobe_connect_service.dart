@@ -351,7 +351,7 @@ class AdobeConnectWatcher {
     required this.session,
     required this.platform,
     required this.onEvent,
-    this.historyCount = 10,
+    this.historyCount = 200,
     this.autoReconnect = true,
     bool autoRepeat = false,
     int repeatCount = 3,
@@ -361,7 +361,7 @@ class AdobeConnectWatcher {
     this.greetingEnabled = false,
     String greetingText = '',
     bool greetingAlreadySent = false,
-    this.greetingDelaySec = 0.8,
+    this.greetingDelaySec = 1.8,
     this.receiveSharedMedia = true,
     this.receiveScreenShare = true,
     this.receiveVoice = true,
@@ -405,6 +405,9 @@ class AdobeConnectWatcher {
   String roomTitle = '';
   final Set<String> _seenKeys = <String>{};
   final Map<String, String> chatPods = <String, String>{};
+  String? _activeChatPodId;
+  bool _loggedIn = false;
+  int _greetingRetries = 0;
   final Map<String, String> _historyResponders = <String, String>{};
   final Set<String> _onlineUsers = <String>{};
   final Map<String, String> _userNames = <String, String>{};
@@ -465,16 +468,48 @@ class AdobeConnectWatcher {
     );
   }
 
+  String? _pickTargetChatPod([String? explicitPodId]) {
+    if (explicitPodId != null && explicitPodId.isNotEmpty && chatPods.containsKey(explicitPodId)) {
+      return explicitPodId;
+    }
+    if (_activeChatPodId != null && chatPods.containsKey(_activeChatPodId)) {
+      return _activeChatPodId;
+    }
+    if (chatPods.isNotEmpty) return chatPods.keys.first;
+    return null;
+  }
+
   void configureGreeting(bool enabled, String text) {
     greetingEnabled = enabled;
     greetingText = text.trim();
     if (!greetingEnabled || greetingText.isEmpty) {
       _pendingGreeting = null;
+      return;
+    }
+    if (_loggedIn && !_greetingSent && _pendingGreeting == null) {
+      final podId = _pickTargetChatPod();
+      if (podId != null) {
+        _greetingRetries = 0;
+        _pendingGreeting = (
+          podId: podId,
+          sendAt: DateTime.now().add(const Duration(milliseconds: 500)),
+        );
+      }
     }
   }
 
   void resetGreetingSent() {
     _greetingSent = false;
+    _greetingRetries = 0;
+    if (_loggedIn && greetingEnabled && greetingText.isNotEmpty) {
+      final podId = _pickTargetChatPod();
+      if (podId != null) {
+        _pendingGreeting = (
+          podId: podId,
+          sendAt: DateTime.now().add(const Duration(milliseconds: 500)),
+        );
+      }
+    }
   }
 
   void setReceiveScreenShare(bool enabled) {
@@ -550,9 +585,7 @@ class AdobeConnectWatcher {
   }
 
   bool sendManualMessage(String text, {String? podId}) {
-    final target = (podId != null && podId.isNotEmpty)
-        ? podId
-        : (chatPods.isNotEmpty ? chatPods.keys.first : null);
+    final target = _pickTargetChatPod(podId);
     if (target == null) return false;
     return sendChatMessage(target, text);
   }
@@ -1824,21 +1857,43 @@ class AdobeConnectWatcher {
       for (final cp in connProtos) {
         try {
           final wsUrl = '${cp.proto}://$connector:${cp.port}';
-          final ws = await WebSocket.connect(
-            wsUrl,
-            headers: {
-              'Origin': 'https://$host',
-              'Cookie': 'BREEZESESSION=$session',
-            },
-          ).timeout(const Duration(seconds: 15));
+          WebSocket ws;
+          var viaBypass = false;
+          final bypassClient = await HttpCookieClient.buildBypassHttpClient(
+            useDirectBypass: true,
+            timeout: const Duration(seconds: 15),
+          );
+          try {
+            ws = await WebSocket.connect(
+              wsUrl,
+              customClient: bypassClient,
+              headers: {
+                'Origin': 'https://$host',
+                'Cookie': 'BREEZESESSION=$session',
+              },
+            ).timeout(const Duration(seconds: 15));
+            viaBypass = HttpCookieClient.directProxyResolver != null;
+          } catch (_) {
+            bypassClient.close(force: true);
+            ws = await WebSocket.connect(
+              wsUrl,
+              headers: {
+                'Origin': 'https://$host',
+                'Cookie': 'BREEZESESSION=$session',
+              },
+            ).timeout(const Duration(seconds: 15));
+          }
 
           final edge = edges.isNotEmpty ? edges.first : host;
           final origin = origins.isNotEmpty ? origins.first : '$edge:8506';
           final rp = rtmpProtos.first;
           final rtmpUrl = '${rp.proto}://$edge:${rp.port}/?rtmp://$origin/meetingas3app/$appInstance';
 
-          _emit('ws_connected', {'ws_url': wsUrl});
-          _emit('log', {'level': 'info', 'text': 'اتصال WebSocket برقرار شد: $wsUrl'});
+          _emit('ws_connected', {'ws_url': wsUrl, 'bypass': viaBypass});
+          _emit('log', {
+            'level': 'info',
+            'text': 'اتصال WebSocket برقرار شد${viaBypass ? ' (مستقیم / بایپس VPN)' : ''}: $wsUrl',
+          });
           return (ws: ws, rtmpUrl: rtmpUrl);
         } catch (e) {
           lastErr = e;
@@ -1873,7 +1928,13 @@ class AdobeConnectWatcher {
     final whenStr = _formatWhen(msg['when']);
     final sender = (msg['fromName']?.toString() ?? 'ناشناس').trim();
     final recipient = (msg['toName']?.toString() ?? '').trim();
-    final msgType = int.tryParse(msg['type']?.toString() ?? '0') ?? 0;
+    final rawType = msg['type'];
+    final msgType = (rawType is num)
+        ? rawType.toInt()
+        : (double.tryParse(rawType?.toString() ?? '0')?.toInt() ?? 0);
+    if (chatPods.containsKey(podId)) {
+      _activeChatPodId = podId;
+    }
     final label = chatTypeLabels[msgType] ?? 'پیام';
     final podName = chatPods[podId] ?? 'Chat $podId';
     final fromPid = normalizeAcId(msg['fromPID']);
@@ -1897,12 +1958,15 @@ class AdobeConnectWatcher {
     _emit('message', {'chat_message': chatMsg});
 
     if (!isHistory && !isMe && msgType == 0) {
-      final senderKey = fromPid.isNotEmpty ? fromPid : sender;
+      final senderKey = fromPid.isNotEmpty ? fromPid : sender.toLowerCase();
       final toRepeat = repeatDetector.record(
         podId: podId,
         rawText: rawText,
         senderKey: senderKey,
       );
+      if (repeatDetector.enabled && repeatDetector.lastStatus.isNotEmpty) {
+        _emit('repeat_status', Map<String, dynamic>.from(repeatDetector.lastStatus));
+      }
       if (toRepeat != null) {
         final ok = sendChatMessage(podId, toRepeat);
         if (ok) {
@@ -1915,6 +1979,11 @@ class AdobeConnectWatcher {
           _emit('log', {
             'level': 'info',
             'text': '🤖 ارسال خودکار (${repeatDetector.threshold} بار تکرار در $podName): «$toRepeat»',
+          });
+        } else {
+          _emit('log', {
+            'level': 'warn',
+            'text': '⚠ ربات تکرار «$toRepeat» را تشخیص داد اما ارسال WebSocket ناموفق بود.',
           });
         }
       }
@@ -1957,25 +2026,36 @@ class AdobeConnectWatcher {
     final pending = _pendingGreeting;
     if (pending == null || DateTime.now().isBefore(pending.sendAt)) return;
     _pendingGreeting = null;
-    final ok = sendChatMessage(pending.podId, greetingText);
+    final targetPodId = _pickTargetChatPod() ?? pending.podId;
+    final ok = sendChatMessage(targetPodId, greetingText);
     if (ok) {
       _greetingSent = true;
-      final podName = chatPods[pending.podId] ?? 'Chat ${pending.podId}';
+      _greetingRetries = 0;
+      final podName = chatPods[targetPodId] ?? 'Chat $targetPodId';
       _emit('greeting_sent', {
         'session_hash': sessionHash,
-        'pod_id': pending.podId,
+        'pod_id': targetPodId,
         'pod_name': podName,
         'text': greetingText,
       });
       _emit('log', {
         'level': 'info',
-        'text': '👋 پیام ورود ارسال شد (یک‌بار در این نشست): «$greetingText»',
+        'text': '👋 پیام ورود ارسال شد (یک‌بار در این نشست در $podName): «$greetingText»',
       });
+    } else if (_greetingRetries < 2) {
+      _greetingRetries++;
+      _pendingGreeting = (
+        podId: targetPodId,
+        sendAt: DateTime.now().add(const Duration(seconds: 2)),
+      );
     }
   }
 
   Future<void> _runSessionOnce() async {
     chatPods.clear();
+    _activeChatPodId = null;
+    _loggedIn = false;
+    _greetingRetries = 0;
     _historyResponders.clear();
     _onlineUsers.clear();
     _userNames.clear();
@@ -2089,6 +2169,7 @@ class AdobeConnectWatcher {
                 final arg0 = cparams['arg_0'] is Map ? Map<String, dynamic>.from(cparams['arg_0']) : {};
                 if (arg0['command'] == 'accepted') {
                   loggedIn = true;
+                  _loggedIn = true;
                   _emit('status', {'state': 'connected', 'text': 'متصل — چت، تصاویر و صدای زنده'});
                   _emit('log', {'level': 'info', 'text': 'لاگین تأیید شد. در حال شناسایی پادهای چت و اشتراک‌گذاری...'});
                   _wsSend(ws, {
@@ -2161,13 +2242,20 @@ class AdobeConnectWatcher {
               final podId = _historyResponders.remove(rid);
               if (podId != null) {
                 final rparams = obj['params'] is Map ? Map<String, dynamic>.from(obj['params']) : {};
-                final arg0 = rparams['arg_0'] is Map ? Map<String, dynamic>.from(rparams['arg_0']) : {};
-                final history = arg0['history'];
+                final arg0 = rparams['arg_0'];
+                final history = (arg0 is Map) ? (arg0['history'] ?? arg0) : arg0;
+                final msgs = <Map<String, dynamic>>[];
                 if (history is Map && history.isNotEmpty) {
-                  final msgs = history.values
-                      .whereType<Map>()
-                      .map((m) => Map<String, dynamic>.from(m))
-                      .toList();
+                  for (final v in history.values) {
+                    if (v is Map) msgs.add(Map<String, dynamic>.from(v));
+                  }
+                } else if (history is List && history.isNotEmpty) {
+                  for (final v in history) {
+                    if (v is Map) msgs.add(Map<String, dynamic>.from(v));
+                  }
+                }
+                if (msgs.isNotEmpty) {
+                  _activeChatPodId = podId;
                   msgs.sort((a, b) {
                     final aw = (a['when'] is num) ? (a['when'] as num).toDouble() : 0.0;
                     final bw = (b['when'] is num) ? (b['when'] as num).toDouble() : 0.0;
@@ -2488,6 +2576,7 @@ class AdobeConnectWatcher {
         await sub.cancel();
       }
     } finally {
+      _loggedIn = false;
       _heartbeatTimer?.cancel();
       _heartbeatTimer = null;
       _activeWs = null;

@@ -20,17 +20,43 @@ class HttpSessionResponse {
 
 /// Lightweight cookie-aware HTTP/HTTPS session built on pure dart:io HttpClient.
 /// Supports manual 302 redirect inspection (for Vadana -> Adobe Connect & Quiz SSO),
-/// gzip/deflate decoding, retries, and HTTP Date header capture for Iran time sync.
+/// gzip/deflate decoding, retries, HTTP Date header capture for Iran time sync,
+/// and transparent Android VPN-bypass loopback proxy routing for university traffic.
 class HttpCookieClient {
-  HttpCookieClient({String? proxyUrl}) : _proxyUrl = proxyUrl ?? '';
+  HttpCookieClient({String? proxyUrl, this.useDirectBypass = true})
+      : _proxyUrl = proxyUrl ?? '';
+
+  /// Global hook registered by AppController returning `127.0.0.1:<port>` when
+  /// VPN is active and Android DirectBypassProxy is enabled & ready.
+  static Future<String?> Function()? directProxyResolver;
 
   static const String userAgent =
       'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 '
       '(KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36';
 
   final String _proxyUrl;
+  final bool useDirectBypass;
   final Map<String, Map<String, String>> _cookies = <String, Map<String, String>>{};
   DateTime? lastServerUtc;
+
+  static Future<HttpClient> buildBypassHttpClient({
+    required bool useDirectBypass,
+    Duration timeout = const Duration(seconds: 15),
+  }) async {
+    final client = HttpClient();
+    client.connectionTimeout = timeout;
+    client.autoUncompress = true;
+    client.userAgent = userAgent;
+    if (useDirectBypass && directProxyResolver != null) {
+      try {
+        final directAddr = await directProxyResolver!();
+        if (directAddr != null && directAddr.isNotEmpty) {
+          client.findProxy = (_) => 'PROXY $directAddr';
+        }
+      } catch (_) {}
+    }
+    return client;
+  }
 
   void clearCookies() => _cookies.clear();
 
@@ -74,14 +100,16 @@ class HttpCookieClient {
     }
   }
 
-  HttpClient _buildClient(Duration timeout) {
+  HttpClient _buildClient(Duration timeout, {String? overrideProxy}) {
     final client = HttpClient();
     client.connectionTimeout = timeout;
     client.autoUncompress = true;
     client.userAgent = userAgent;
-    if (_proxyUrl.trim().isNotEmpty) {
-      final p = _proxyUrl
-          .trim()
+    final activeProxy = (overrideProxy != null && overrideProxy.trim().isNotEmpty)
+        ? overrideProxy.trim()
+        : _proxyUrl.trim();
+    if (activeProxy.isNotEmpty) {
+      final p = activeProxy
           .replaceFirst(RegExp(r'^https?://', caseSensitive: false), '')
           .replaceFirst(RegExp(r'^socks5h?://', caseSensitive: false), '');
       client.findProxy = (_) => 'PROXY $p';
@@ -161,8 +189,55 @@ class HttpCookieClient {
     String? referer,
     required Duration timeout,
   }) async {
+    String? directProxy;
+    if (useDirectBypass && _proxyUrl.trim().isEmpty && directProxyResolver != null) {
+      try {
+        directProxy = await directProxyResolver!();
+      } catch (_) {
+        directProxy = null;
+      }
+    }
+
+    if (directProxy != null && directProxy.isNotEmpty) {
+      try {
+        return await _executeHttp(
+          method,
+          url,
+          formData: formData,
+          jsonBody: jsonBody,
+          extraHeaders: extraHeaders,
+          referer: referer,
+          timeout: timeout,
+          overrideProxy: directProxy,
+        );
+      } catch (_) {
+        // Fallback once to default OS route (e.g. if user's VPN enforces lockdown
+        // but already has geosite:ir -> Direct split-tunnel rule).
+      }
+    }
+    return _executeHttp(
+      method,
+      url,
+      formData: formData,
+      jsonBody: jsonBody,
+      extraHeaders: extraHeaders,
+      referer: referer,
+      timeout: timeout,
+    );
+  }
+
+  Future<HttpSessionResponse> _executeHttp(
+    String method,
+    String url, {
+    Map<String, String>? formData,
+    Object? jsonBody,
+    Map<String, String>? extraHeaders,
+    String? referer,
+    required Duration timeout,
+    String? overrideProxy,
+  }) async {
     final uri = Uri.parse(url);
-    final client = _buildClient(timeout);
+    final client = _buildClient(timeout, overrideProxy: overrideProxy);
     try {
       final req = await client.openUrl(method, uri).timeout(timeout);
       req.followRedirects = false;

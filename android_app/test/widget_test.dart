@@ -183,6 +183,88 @@ void main() {
       // Default auto-repeat must be OFF
       expect(AccountConfig(id: 'x', label: 'test').autoRepeat, isFalse);
     });
+
+    test('v0.1.2: RepeatDetector English case-insensitive & Persian normalization', () {
+      final det = RepeatDetector(
+        enabled: true,
+        threshold: 3,
+        windowSeconds: 60,
+        cooldownSeconds: 120,
+        distinctUsers: true,
+      );
+      expect(det.record(podId: '1', rawText: 'Present', senderKey: 'u1', nowSeconds: 100), isNull);
+      expect(det.record(podId: '1', rawText: 'PRESENT!', senderKey: 'u2', nowSeconds: 105), isNull);
+      final enReply = det.record(podId: '1', rawText: 'present...', senderKey: 'u3', nowSeconds: 110);
+      expect(enReply, isNotNull);
+      expect(enReply!.toLowerCase(), 'present');
+      expect(det.lastStatus['state'], 'sent');
+
+      det.reset();
+      expect(det.record(podId: '1', rawText: 'خسته‌نباشید!', senderKey: 'u1', nowSeconds: 200), isNull);
+      expect(det.record(podId: '1', rawText: 'خسته نباشيد', senderKey: 'u2', nowSeconds: 204), isNull);
+      final faReply = det.record(podId: '1', rawText: 'خسته نباشیدد.', senderKey: 'u3', nowSeconds: 208);
+      expect(faReply, isNotNull);
+
+      expect(normalizeChatText('سلاااام!!!'), 'سلام');
+      expect(normalizeChatText('سلامم'), 'سلام');
+      expect(normalizeChatText('YESSS!'), 'yes');
+      expect(normalizeChatText('Hello'), normalizeChatText('HELLOOO!'));
+      expect(normalizeChatText('۱'), normalizeChatText('1'));
+    });
+
+    test('v0.1.2: Gallery smart sorting & ChatHistoryRepository persistence', () async {
+      final dummy = Uint8List.fromList(const [1, 2, 3]);
+      final rawItems = <SharedClassItem>[
+        SharedClassItem(id: 'img1', podId: 'p1', podName: 'S', ctId: '1', kind: 'image', title: 'A', mime: 'image/png', imageBytes: dummy, width: 10, height: 10, whenStr: '10:00', seq: 1),
+        SharedClassItem(id: 'pdf3', podId: 'p1', podName: 'S', ctId: '9', kind: 'pdf', title: 'P', mime: 'image/png', imageBytes: dummy, width: 10, height: 10, whenStr: '10:01', pageNum: 3, pageCount: 3, seq: 2),
+        SharedClassItem(id: 'pdf1', podId: 'p1', podName: 'S', ctId: '9', kind: 'pdf', title: 'P', mime: 'image/png', imageBytes: dummy, width: 10, height: 10, whenStr: '10:02', pageNum: 1, pageCount: 3, seq: 3),
+        SharedClassItem(id: 'pdf2', podId: 'p1', podName: 'S', ctId: '9', kind: 'pdf', title: 'P', mime: 'image/png', imageBytes: dummy, width: 10, height: 10, whenStr: '10:03', pageNum: 2, pageCount: 3, seq: 4),
+        SharedClassItem(id: 'img2', podId: 'p1', podName: 'S', ctId: '2', kind: 'image', title: 'B', mime: 'image/png', imageBytes: dummy, width: 10, height: 10, whenStr: '10:04', seq: 5),
+      ];
+      expect(
+        sortSharedClassItems(rawItems, mode: 'smart').map((e) => e.id).toList(),
+        ['img1', 'pdf1', 'pdf2', 'pdf3', 'img2'],
+      );
+      expect(
+        sortSharedClassItems(rawItems, mode: 'newest').map((e) => e.id).toList(),
+        ['img2', 'pdf2', 'pdf1', 'pdf3', 'img1'],
+      );
+
+      final platform = AndroidPlatformService();
+      final repo = ChatHistoryRepository(platform: platform);
+      await repo.clearAccountHistory('test_hist_acc');
+      final sid = repo.startOrResumeSession(
+        'test_hist_acc',
+        courseTitle: 'ریاضی تست',
+        iranNow: DateTime(2026, 12, 29, 10, 0),
+      );
+      repo.appendMessage(
+        'test_hist_acc',
+        sid,
+        const ChatMessage(
+          id: 'k1',
+          podId: '1',
+          podName: 'Chat',
+          whenStr: '10:01:00',
+          sender: 'استاد',
+          fromPid: '1',
+          recipient: '',
+          type: 0,
+          label: 'همگانی',
+          text: 'خوش آمدید',
+          isHistory: false,
+          isMe: false,
+        ),
+      );
+      await repo.save(force: true);
+      final repo2 = ChatHistoryRepository(platform: platform);
+      await repo2.load();
+      expect(repo2.getSessions('test_hist_acc').length, 1);
+      final startup = repo2.getRecentMessagesForStartup('test_hist_acc');
+      expect(startup.length, 2);
+      expect(startup.first.isSessionDivider, isTrue);
+      await repo2.clearAccountHistory('test_hist_acc');
+    });
   });
 
   group('Gemini Live Setup & Exam Runner Safety Guards', () {

@@ -7,6 +7,7 @@ build/
 dist/
 build_release/build/
 build_release/dist/
+build_release/work_*/
 release/
 *.egg-info/
 .venv/
@@ -14,6 +15,7 @@ venv/
 
 # Personal runtime data, credentials & local caches (NEVER commit)
 settings.json
+chat_history.json
 bot_reports.json
 quiz_history.json
 vadamap_cache.json

@@ -499,3 +499,272 @@ class QuizHistoryRepository {
     };
   }
 }
+
+class ChatHistorySessionSummary {
+  const ChatHistorySessionSummary({
+    required this.id,
+    required this.title,
+    required this.jalaliDate,
+    required this.startedAt,
+    required this.messageCount,
+  });
+
+  final String id;
+  final String title;
+  final String jalaliDate;
+  final String startedAt;
+  final int messageCount;
+}
+
+class ChatHistoryRepository {
+  ChatHistoryRepository({required this.platform});
+
+  static const int maxSessionsPerAccount = 20;
+  static const int maxMessagesPerSession = 300;
+  static const int maxStartupRestoreMessages = 250;
+
+  final AndroidPlatformService platform;
+  final Map<String, List<Map<String, dynamic>>> _accounts =
+      <String, List<Map<String, dynamic>>>{};
+  File? _fileCache;
+  DateTime _lastSaveAt = DateTime.fromMillisecondsSinceEpoch(0);
+  bool _dirty = false;
+
+  Future<File> _file() async {
+    if (_fileCache != null) return _fileCache!;
+    final dir = await platform.getAppDataDir();
+    _fileCache = File('${dir.path}${Platform.pathSeparator}chat_history.json');
+    return _fileCache!;
+  }
+
+  Future<void> load() async {
+    _accounts.clear();
+    try {
+      final f = await _file();
+      if (!await f.exists()) return;
+      final parsed = jsonDecode(await f.readAsString());
+      if (parsed is! Map || parsed['accounts'] is! Map) return;
+      final accs = Map<String, dynamic>.from(parsed['accounts'] as Map);
+      accs.forEach((aid, rawEntry) {
+        if (rawEntry is Map && rawEntry['sessions'] is List) {
+          final list = <Map<String, dynamic>>[];
+          for (final s in (rawEntry['sessions'] as List).take(maxSessionsPerAccount)) {
+            if (s is Map) {
+              list.add(Map<String, dynamic>.from(s));
+            }
+          }
+          _accounts[aid] = list;
+        }
+      });
+    } catch (_) {}
+  }
+
+  Future<void> save({bool force = false}) async {
+    if (!_dirty && !force) return;
+    final now = DateTime.now();
+    if (!force && now.difference(_lastSaveAt).inMilliseconds < 1200) return;
+    try {
+      final f = await _file();
+      await f.parent.create(recursive: true);
+      final payload = <String, dynamic>{
+        'version': 1,
+        'accounts': {
+          for (final e in _accounts.entries)
+            e.key: {'sessions': e.value.take(maxSessionsPerAccount).toList()},
+        },
+      };
+      await f.writeAsString(const JsonEncoder.withIndent('  ').convert(payload));
+      _dirty = false;
+      _lastSaveAt = now;
+    } catch (_) {}
+  }
+
+  String startOrResumeSession(
+    String accountId, {
+    String roomTitle = '',
+    String courseTitle = '',
+    String host = '',
+    required DateTime iranNow,
+  }) {
+    final sessions = _accounts.putIfAbsent(accountId, () => <Map<String, dynamic>>[]);
+    final nowSec = DateTime.now().millisecondsSinceEpoch / 1000.0;
+    final title = (courseTitle.trim().isNotEmpty
+            ? courseTitle
+            : (roomTitle.trim().isNotEmpty ? roomTitle : host))
+        .trim();
+
+    if (sessions.isNotEmpty) {
+      final latest = sessions.first;
+      final latestTitle = ((latest['course_title'] ?? '').toString().trim().isNotEmpty
+              ? latest['course_title']
+              : ((latest['room_title'] ?? '').toString().trim().isNotEmpty
+                  ? latest['room_title']
+                  : latest['host']))
+          .toString()
+          .trim();
+      final age = nowSec - ((latest['updated_at'] as num?)?.toDouble() ?? 0.0);
+      if (title.isNotEmpty && latestTitle == title && age < 6 * 3600) {
+        latest['updated_at'] = nowSec;
+        if (roomTitle.trim().isNotEmpty) latest['room_title'] = roomTitle.trim();
+        if (courseTitle.trim().isNotEmpty) latest['course_title'] = courseTitle.trim();
+        _dirty = true;
+        save(force: true);
+        return (latest['id'] ?? '').toString();
+      }
+    }
+
+    final sid = 'ch_${DateTime.now().microsecondsSinceEpoch.toRadixString(36)}';
+    sessions.insert(0, <String, dynamic>{
+      'id': sid,
+      'room_title': roomTitle.trim(),
+      'course_title': courseTitle.trim(),
+      'host': host.trim(),
+      'jalali_date': formatJalaliNumeric(iranNow),
+      'started_at': formatTimeHms(iranNow),
+      'updated_at': nowSec,
+      'messages': <Map<String, dynamic>>[],
+    });
+    if (sessions.length > maxSessionsPerAccount) {
+      sessions.removeRange(maxSessionsPerAccount, sessions.length);
+    }
+    _dirty = true;
+    save(force: true);
+    return sid;
+  }
+
+  void updateSessionTitle(String accountId, String sessionId, String roomTitle) {
+    if (sessionId.isEmpty || roomTitle.trim().isEmpty) return;
+    final sessions = _accounts[accountId];
+    if (sessions == null) return;
+    for (final s in sessions) {
+      if (s['id'] == sessionId) {
+        s['room_title'] = roomTitle.trim();
+        s['updated_at'] = DateTime.now().millisecondsSinceEpoch / 1000.0;
+        _dirty = true;
+        save();
+        return;
+      }
+    }
+  }
+
+  void appendMessage(String accountId, String sessionId, ChatMessage msg) {
+    if (msg.isSessionDivider || msg.text.trim().isEmpty) return;
+    final sessions = _accounts[accountId];
+    if (sessions == null || sessions.isEmpty) return;
+    Map<String, dynamic>? target;
+    for (final s in sessions) {
+      if (s['id'] == sessionId) {
+        target = s;
+        break;
+      }
+    }
+    target ??= sessions.first;
+    final msgs = (target['messages'] as List?)?.cast<dynamic>() ?? <dynamic>[];
+    target['messages'] = msgs;
+    final dedup = '${msg.podId}|${msg.whenStr}|${msg.fromPid.isNotEmpty ? msg.fromPid : msg.sender}|${msg.text}';
+    final startCheck = msgs.length > 60 ? msgs.length - 60 : 0;
+    for (var i = startCheck; i < msgs.length; i++) {
+      final m = msgs[i];
+      if (m is Map) {
+        final k = '${m['pod_id'] ?? ''}|${m['when_str'] ?? ''}|'
+            '${(m['from_pid'] ?? '').toString().isNotEmpty ? m['from_pid'] : (m['sender'] ?? '')}|'
+            '${m['text'] ?? ''}';
+        if (k == dedup) return;
+      }
+    }
+    msgs.add(msg.toJson());
+    if (msgs.length > maxMessagesPerSession) {
+      msgs.removeRange(0, msgs.length - maxMessagesPerSession);
+    }
+    target['updated_at'] = DateTime.now().millisecondsSinceEpoch / 1000.0;
+    _dirty = true;
+    save();
+  }
+
+  List<ChatHistorySessionSummary> getSessions(String accountId) {
+    final sessions = _accounts[accountId] ?? const <Map<String, dynamic>>[];
+    final out = <ChatHistorySessionSummary>[];
+    for (final s in sessions) {
+      final msgs = (s['messages'] as List?) ?? const [];
+      if (msgs.isEmpty) continue;
+      final ct = (s['course_title'] ?? '').toString().trim();
+      final rt = (s['room_title'] ?? '').toString().trim();
+      final h = (s['host'] ?? '').toString().trim();
+      out.add(ChatHistorySessionSummary(
+        id: (s['id'] ?? '').toString(),
+        title: ct.isNotEmpty ? ct : (rt.isNotEmpty ? rt : (h.isNotEmpty ? h : 'کلاس')),
+        jalaliDate: (s['jalali_date'] ?? '').toString(),
+        startedAt: (s['started_at'] ?? '').toString(),
+        messageCount: msgs.length,
+      ));
+    }
+    return out;
+  }
+
+  List<ChatMessage> getSessionMessages(String accountId, String sessionId) {
+    final sessions = _accounts[accountId] ?? const <Map<String, dynamic>>[];
+    for (final s in sessions) {
+      if (s['id'] == sessionId) {
+        final msgs = (s['messages'] as List?) ?? const [];
+        return msgs
+            .whereType<Map>()
+            .map((m) => ChatMessage.fromJson(Map<String, dynamic>.from(m)))
+            .toList();
+      }
+    }
+    return const <ChatMessage>[];
+  }
+
+  List<ChatMessage> getRecentMessagesForStartup(
+    String accountId, {
+    int maxSessions = 3,
+  }) {
+    final sessions = (_accounts[accountId] ?? const <Map<String, dynamic>>[])
+        .where((s) => ((s['messages'] as List?) ?? const []).isNotEmpty)
+        .take(maxSessions)
+        .toList()
+        .reversed
+        .toList();
+    if (sessions.isEmpty) return const <ChatMessage>[];
+
+    final out = <ChatMessage>[];
+    for (final s in sessions) {
+      final ct = (s['course_title'] ?? '').toString().trim();
+      final rt = (s['room_title'] ?? '').toString().trim();
+      final h = (s['host'] ?? '').toString().trim();
+      final title = ct.isNotEmpty ? ct : (rt.isNotEmpty ? rt : (h.isNotEmpty ? h : 'کلاس قبلی'));
+      final jdate = (s['jalali_date'] ?? '').toString().trim();
+      final stTime = (s['started_at'] ?? '').toString().trim();
+      final meta = [title, if (jdate.isNotEmpty) jdate, if (stTime.isNotEmpty) stTime].join(' • ');
+      out.add(ChatMessage(
+        id: 'div_${s['id']}',
+        podId: '',
+        podName: '',
+        whenStr: stTime,
+        sender: 'تاریخچه چت',
+        fromPid: 'history_divider',
+        recipient: '',
+        type: 4,
+        label: 'چت قبلی',
+        text: 'تاریخچه جلسه: $meta',
+        isHistory: true,
+        isMe: false,
+        isAutoBot: true,
+        isSessionDivider: true,
+      ));
+      for (final m in ((s['messages'] as List?) ?? const []).whereType<Map>()) {
+        out.add(ChatMessage.fromJson(Map<String, dynamic>.from(m)));
+      }
+    }
+    if (out.length > maxStartupRestoreMessages) {
+      return out.sublist(out.length - maxStartupRestoreMessages);
+    }
+    return out;
+  }
+
+  Future<void> clearAccountHistory(String accountId) async {
+    _accounts.remove(accountId);
+    _dirty = true;
+    await save(force: true);
+  }
+}

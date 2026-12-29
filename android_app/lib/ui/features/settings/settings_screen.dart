@@ -330,7 +330,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
                               radius: 10,
                               labels: const ['تیره', 'روشن'],
                               selectedIndex: s.isDark ? 0 : 1,
-                              onSelected: (i) => c.updateAppearance(isDark: i == 0),
+                              onSelected: (i) {
+                                final dark = i == 0;
+                                c.updateAppearance(isDark: dark);
+                                showActionToast(
+                                  context,
+                                  p,
+                                  dark ? 'حالت تیره فعال و ذخیره شد' : 'حالت روشن فعال و ذخیره شد',
+                                );
+                              },
                             ),
                           ),
                         ],
@@ -358,7 +366,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
                             selected: s.accentTheme == 'yellow',
                             ringColor: p.textPrimary,
                             tooltip: 'طلایی (پیش‌فرض)',
-                            onTap: () => c.updateAppearance(accentTheme: 'yellow'),
+                            onTap: () {
+                              c.updateAppearance(accentTheme: 'yellow');
+                              showActionToast(context, p, 'رنگ تم طلایی فعال شد');
+                            },
                           ),
                           const SizedBox(width: 12),
                           _ColorSwatchCircle(
@@ -366,7 +377,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
                             selected: s.accentTheme == 'green',
                             ringColor: p.textPrimary,
                             tooltip: 'سبز زمردی',
-                            onTap: () => c.updateAppearance(accentTheme: 'green'),
+                            onTap: () {
+                              c.updateAppearance(accentTheme: 'green');
+                              showActionToast(context, p, 'رنگ تم سبز زمردی فعال شد');
+                            },
                           ),
                         ],
                       ),
@@ -418,8 +432,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       palette: p,
                       label: 'اعلان و صدای پیام جدید',
                       value: s.notificationsEnabled && s.soundAlert,
-                      onChanged: (v) =>
-                          c.updateAppearance(notificationsEnabled: v, soundAlert: v),
+                      onChanged: (v) {
+                        c.updateAppearance(notificationsEnabled: v, soundAlert: v);
+                        showActionToast(
+                          context,
+                          p,
+                          v
+                              ? 'اعلان و صدای پیام جدید فعال شد'
+                              : 'اعلان و صدای پیام جدید غیرفعال شد',
+                          isSuccess: v,
+                        );
+                      },
                     ),
                     Divider(height: 1, indent: 16, endIndent: 16, color: p.hairline),
 
@@ -427,8 +450,112 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       palette: p,
                       label: 'اتصال مجدد خودکار هنگام قطعی',
                       value: s.autoReconnect,
-                      onChanged: (v) => c.updateAppearance(autoReconnect: v),
+                      onChanged: (v) {
+                        c.updateAppearance(autoReconnect: v);
+                        showActionToast(
+                          context,
+                          p,
+                          v
+                              ? 'اتصال مجدد خودکار فعال و ذخیره شد'
+                              : 'اتصال مجدد خودکار غیرفعال شد',
+                          isSuccess: v,
+                        );
+                      },
                     ),
+                    Divider(height: 1, indent: 16, endIndent: 16, color: p.hairline),
+
+                    _GroupedNavRow(
+                      palette: p,
+                      label: 'تعداد تاریخچه چت هنگام اتصال',
+                      value: s.historyCount == 0
+                          ? 'فقط پیام‌های جدید'
+                          : '${toPersianDigits(s.historyCount)} پیام',
+                      onTap: () async {
+                        final chosen = await showFrostedPickerSheet<int>(
+                          context: context,
+                          palette: p,
+                          title: 'تعداد پیام‌های قدیمی دریافتی از سرور کلاس',
+                          selectedValue: s.historyCount,
+                          options: const [
+                            (value: 0, label: '۰ پیام (فقط پیام‌های جدید)', subtitle: null),
+                            (value: 50, label: '۵۰ پیام اخیر', subtitle: null),
+                            (value: 100, label: '۱۰۰ پیام اخیر', subtitle: null),
+                            (value: 200, label: '۲۰۰ پیام اخیر (پیشنهادی)', subtitle: null),
+                            (value: 500, label: '۵۰۰ پیام (حداکثر تاریخچه)', subtitle: null),
+                          ],
+                        );
+                        if (chosen != null) {
+                          c.updateAppearance(historyCount: chosen);
+                          if (context.mounted) {
+                            showActionToast(
+                              context,
+                              p,
+                              chosen == 0
+                                  ? 'دریافت تاریخچه روی «فقط پیام‌های جدید» ذخیره شد'
+                                  : 'دریافت تاریخچه روی ${toPersianDigits(chosen)} پیام ذخیره شد',
+                            );
+                          }
+                        }
+                      },
+                    ),
+                    Divider(height: 1, indent: 16, endIndent: 16, color: p.hairline),
+
+                    _GroupedSwitchRow(
+                      palette: p,
+                      label: 'بایپس خودکار VPN برای کلاس‌ها و وادانا',
+                      value: s.bypassVpnForClasses,
+                      onChanged: (v) {
+                        c.updateAppearance(bypassVpnForClasses: v);
+                        showActionToast(
+                          context,
+                          p,
+                          v
+                              ? 'بایپس خودکار VPN فعال و ذخیره شد'
+                              : 'بایپس خودکار VPN غیرفعال شد',
+                          isSuccess: v,
+                        );
+                      },
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: GlassPillButton(
+                              palette: p,
+                              height: 34,
+                              radius: 10,
+                              icon: Icons.network_check_rounded,
+                              label: c.bypassProbeBusy ? 'در حال تست...' : 'تست عبور از VPN',
+                              onPressed: c.bypassProbeBusy ? null : c.probeDirectVpnBypass,
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: GlassPillButton(
+                              palette: p,
+                              height: 34,
+                              radius: 10,
+                              icon: Icons.vpn_key_outlined,
+                              label: 'تنظیمات VPN',
+                              onPressed: c.openAndroidVpnSettings,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    if (c.bypassProbeDetail.isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+                        child: Text(
+                          c.bypassProbeDetail,
+                          style: TextStyle(
+                            color: c.bypassProbeOk == true ? p.success : p.warn,
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
                   ],
                 ),
               ),
@@ -448,7 +575,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       palette: p,
                       label: 'صدای زنده کلاس (VoIP)',
                       value: s.voiceEnabled,
-                      onChanged: c.setClassVoiceEnabled,
+                      onChanged: (v) {
+                        c.setClassVoiceEnabled(v);
+                        showActionToast(
+                          context,
+                          p,
+                          v ? 'صدای زنده کلاس (VoIP) روشن شد' : 'صدای زنده کلاس بی‌صدا شد',
+                          isSuccess: v,
+                        );
+                      },
                     ),
                     Divider(height: 1, indent: 16, endIndent: 16, color: p.hairline),
                     Padding(
@@ -493,14 +628,34 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       palette: p,
                       label: 'پخش صدا فقط از اکانت فعال',
                       value: s.voiceActiveAccountOnly,
-                      onChanged: c.setClassVoiceActiveOnly,
+                      onChanged: (v) {
+                        c.setClassVoiceActiveOnly(v);
+                        showActionToast(
+                          context,
+                          p,
+                          v
+                              ? 'پخش صدا فقط برای اکانت فعال تنظیم شد'
+                              : 'پخش صدا برای همه اکانت‌ها فعال شد',
+                          isSuccess: v,
+                        );
+                      },
                     ),
                     Divider(height: 1, indent: 16, endIndent: 16, color: p.hairline),
                     _GroupedSwitchRow(
                       palette: p,
                       label: 'اشتراک صفحه زنده استاد',
                       value: s.receiveScreenShare,
-                      onChanged: c.setReceiveScreenShare,
+                      onChanged: (v) {
+                        c.setReceiveScreenShare(v);
+                        showActionToast(
+                          context,
+                          p,
+                          v
+                              ? 'دریافت اشتراک صفحه زنده استاد فعال شد'
+                              : 'دریافت اشتراک صفحه زنده استاد غیرفعال شد',
+                          isSuccess: v,
+                        );
+                      },
                     ),
                   ],
                 ),
@@ -637,7 +792,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       palette: p,
                       label: 'الزام عبور از VPN (${c.vpnStatus.viaVpn ? 'متصل' : 'مستقیم'})',
                       value: s.geminiRequireVpn,
-                      onChanged: (v) => c.updateGeminiSettings(requireVpn: v),
+                      onChanged: (v) {
+                        c.updateGeminiSettings(requireVpn: v);
+                        showActionToast(
+                          context,
+                          p,
+                          v
+                              ? 'الزام عبور از VPN برای جمنای فعال شد'
+                              : 'الزام عبور از VPN برای جمنای غیرفعال شد',
+                          isSuccess: v,
+                        );
+                      },
                     ),
                     Divider(height: 1, indent: 16, endIndent: 16, color: p.hairline),
 

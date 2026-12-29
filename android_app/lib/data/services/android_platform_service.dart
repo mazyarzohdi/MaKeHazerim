@@ -224,6 +224,78 @@ class AndroidPlatformService {
     return const NetworkVpnStatus();
   }
 
+  Future<({bool ready, String host, int port, bool vpnActive, String physicalTransport})>
+      getDirectBypassConfig() async {
+    if (!isAndroid) {
+      return (ready: false, host: '127.0.0.1', port: 0, vpnActive: false, physicalTransport: '');
+    }
+    try {
+      final map = await _method.invokeMethod<Map<dynamic, dynamic>>('getDirectBypassConfig');
+      if (map != null) {
+        return (
+          ready: map['ready'] == true,
+          host: (map['host'] ?? '127.0.0.1').toString(),
+          port: (map['port'] as num?)?.toInt() ?? 0,
+          vpnActive: map['vpnActive'] == true,
+          physicalTransport: (map['physicalTransport'] ?? '').toString(),
+        );
+      }
+    } catch (_) {}
+    return (ready: false, host: '127.0.0.1', port: 0, vpnActive: false, physicalTransport: '');
+  }
+
+  Future<({bool ok, bool vpnActive, bool bypassVerified, String transport, String detail})>
+      probeDirectBypass({String host = 'vadamap.ec.iau.ir', int port = 443}) async {
+    if (!isAndroid) {
+      return (
+        ok: true,
+        vpnActive: false,
+        bypassVerified: true,
+        transport: 'Wi-Fi',
+        detail: 'اتصال مستقیم در محیط تست فعال است.',
+      );
+    }
+    try {
+      final map = await _method.invokeMethod<Map<dynamic, dynamic>>('probeDirectBypass', {
+        'host': host,
+        'port': port,
+      });
+      if (map != null) {
+        return (
+          ok: map['ok'] == true,
+          vpnActive: map['vpnActive'] == true,
+          bypassVerified: map['bypassVerified'] == true,
+          transport: (map['transport'] ?? '').toString(),
+          detail: (map['detail'] ?? '').toString(),
+        );
+      }
+    } catch (e) {
+      return (
+        ok: false,
+        vpnActive: false,
+        bypassVerified: false,
+        transport: '',
+        detail: '$e',
+      );
+    }
+    return (
+      ok: false,
+      vpnActive: false,
+      bypassVerified: false,
+      transport: '',
+      detail: 'پاسخی از بررسی شبکه دریافت نشد.',
+    );
+  }
+
+  Future<bool> openVpnSettings() async {
+    if (!isAndroid) return true;
+    try {
+      return (await _method.invokeMethod<bool>('openVpnSettings')) ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
   Future<void> secureWrite(String key, String value) async {
     if (!isAndroid) {
       if (value.isEmpty) {

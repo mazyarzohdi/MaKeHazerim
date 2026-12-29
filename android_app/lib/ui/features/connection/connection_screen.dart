@@ -490,6 +490,12 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
                           onChanged: (v) {
                             c.updateAccountRoomConfig(cfg.id, autoRepeat: v);
                             if (v) setState(() => _showRepeatConfig = true);
+                            showActionToast(
+                              context,
+                              p,
+                              v ? 'ربات پیام خودکار روشن و ذخیره شد' : 'ربات پیام خودکار خاموش شد',
+                              isSuccess: v,
+                            );
                           },
                         ),
                       ],
@@ -510,7 +516,14 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
                                 presets: const [2, 3, 4, 5, 6, 8, 10],
                                 current: cfg.repeatCount,
                                 suffix: 'تکرار',
-                                onPick: (v) => c.updateAccountRoomConfig(cfg.id, repeatCount: v),
+                                onPick: (v) {
+                                  c.updateAccountRoomConfig(cfg.id, repeatCount: v);
+                                  showActionToast(
+                                    context,
+                                    p,
+                                    'حداقل تکرار روی ${toPersianDigits(v)} بار ذخیره شد',
+                                  );
+                                },
                               ),
                             ),
                           ),
@@ -526,7 +539,14 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
                                 presets: const [15, 30, 45, 60, 90, 120, 180],
                                 current: cfg.repeatWindow,
                                 suffix: 'ثانیه',
-                                onPick: (v) => c.updateAccountRoomConfig(cfg.id, repeatWindow: v),
+                                onPick: (v) {
+                                  c.updateAccountRoomConfig(cfg.id, repeatWindow: v);
+                                  showActionToast(
+                                    context,
+                                    p,
+                                    'بازه شمارش روی ${toPersianDigits(v)} ثانیه ذخیره شد',
+                                  );
+                                },
                               ),
                             ),
                           ),
@@ -542,8 +562,14 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
                                 presets: const [30, 60, 90, 120, 180, 300],
                                 current: cfg.repeatCooldown,
                                 suffix: 'ثانیه مکث',
-                                onPick: (v) =>
-                                    c.updateAccountRoomConfig(cfg.id, repeatCooldown: v),
+                                onPick: (v) {
+                                  c.updateAccountRoomConfig(cfg.id, repeatCooldown: v);
+                                  showActionToast(
+                                    context,
+                                    p,
+                                    'مدت مکث روی ${toPersianDigits(v)} ثانیه ذخیره شد',
+                                  );
+                                },
                               ),
                             ),
                           ),
@@ -565,8 +591,17 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
                           MinimalSwitch(
                             palette: p,
                             value: cfg.repeatDistinctUsers,
-                            onChanged: (v) =>
-                                c.updateAccountRoomConfig(cfg.id, repeatDistinctUsers: v),
+                            onChanged: (v) {
+                              c.updateAccountRoomConfig(cfg.id, repeatDistinctUsers: v);
+                              showActionToast(
+                                context,
+                                p,
+                                v
+                                    ? 'فیلتر فقط کاربران مجزا فعال شد'
+                                    : 'فیلتر فقط کاربران مجزا غیرفعال شد',
+                                isSuccess: v,
+                              );
+                            },
                           ),
                         ],
                       ),
@@ -616,6 +651,14 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
                           onChanged: (v) {
                             c.updateAccountRoomConfig(cfg.id, greetingEnabled: v);
                             if (v) setState(() => _showGreetingEditor = true);
+                            showActionToast(
+                              context,
+                              p,
+                              v
+                                  ? 'پیام ورود خودکار روشن و ذخیره شد'
+                                  : 'پیام ورود خودکار خاموش شد',
+                              isSuccess: v,
+                            );
                           },
                         ),
                       ],

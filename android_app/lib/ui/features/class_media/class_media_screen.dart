@@ -89,7 +89,15 @@ void showClassVoiceControlSheet(
                     MinimalSwitch(
                       palette: palette,
                       value: s.voiceEnabled,
-                      onChanged: controller.setClassVoiceEnabled,
+                      onChanged: (v) {
+                        controller.setClassVoiceEnabled(v);
+                        showActionToast(
+                          context,
+                          palette,
+                          v ? 'صدای زنده کلاس روشن شد' : 'صدای زنده کلاس بی‌صدا شد',
+                          isSuccess: v,
+                        );
+                      },
                     ),
                   ],
                 ),
@@ -170,7 +178,17 @@ void showClassVoiceControlSheet(
                           MinimalSwitch(
                             palette: palette,
                             value: s.voiceActiveAccountOnly,
-                            onChanged: controller.setClassVoiceActiveOnly,
+                            onChanged: (v) {
+                              controller.setClassVoiceActiveOnly(v);
+                              showActionToast(
+                                context,
+                                palette,
+                                v
+                                    ? 'پخش صدا فقط برای اکانت فعال تنظیم شد'
+                                    : 'پخش صدا برای همه اکانت‌ها فعال شد',
+                                isSuccess: v,
+                              );
+                            },
                           ),
                         ],
                       ),
@@ -381,6 +399,11 @@ class ChatClassMediaStrip extends StatelessWidget {
                           latest.imageBytes,
                           fit: BoxFit.cover,
                           gaplessPlayback: true,
+                          errorBuilder: (_, _, _) => Icon(
+                            Icons.broken_image_outlined,
+                            size: 16,
+                            color: p.textMuted,
+                          ),
                         ),
                       ),
                     ),
@@ -428,12 +451,36 @@ class ClassMediaScreen extends StatefulWidget {
 
 class _ClassMediaScreenState extends State<ClassMediaScreen> {
   final TransformationController _zoomCtrl = TransformationController();
+  final ScrollController _thumbScrollCtrl = ScrollController();
   bool _isZoomed = false;
+  String _lastRenderedItemId = '';
 
   @override
   void dispose() {
     _zoomCtrl.dispose();
+    _thumbScrollCtrl.dispose();
     super.dispose();
+  }
+
+  void _resetZoomIfItemChanged(String? currentId, int activeIdx) {
+    final id = currentId ?? '';
+    if (id == _lastRenderedItemId) return;
+    _lastRenderedItemId = id;
+    _zoomCtrl.value = Matrix4.identity();
+    _isZoomed = false;
+    if (activeIdx >= 0) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || !_thumbScrollCtrl.hasClients) return;
+        const itemExtent = 104.0;
+        final target = (activeIdx * itemExtent - 60.0)
+            .clamp(0.0, _thumbScrollCtrl.position.maxScrollExtent);
+        _thumbScrollCtrl.animateTo(
+          target,
+          duration: const Duration(milliseconds: 220),
+          curve: Curves.easeOut,
+        );
+      });
+    }
   }
 
   void _toggleDoubleTapZoom() {
@@ -466,9 +513,18 @@ class _ClassMediaScreenState extends State<ClassMediaScreen> {
     final c = widget.controller;
     final p = widget.palette;
     final rt = c.activeRuntime;
-    final active = rt.activeSharedItem;
+    final sortedItems = c.sortedActiveSharedItems();
+    final activeIdx = c.activeSharedSortedIndex();
+    final active = (activeIdx >= 0 && activeIdx < sortedItems.length)
+        ? sortedItems[activeIdx]
+        : rt.activeSharedItem;
+    _resetZoomIfItemChanged(active?.id, activeIdx);
     final status = rt.shareStatus;
     final speaking = rt.speakingNow;
+    final hasNewerSlide = !c.followInstructor &&
+        rt.sharedImages.isNotEmpty &&
+        active != null &&
+        rt.sharedImages.last.id != active.id;
 
     final subtitleParts = <String>[
       if (active != null) active.kindLabelFa,
@@ -638,7 +694,7 @@ class _ClassMediaScreenState extends State<ClassMediaScreen> {
           ),
         ),
 
-        // 3. Full-Bleed Immersive Slide Stage
+        // 3. Full-Bleed Immersive Slide Stage (with swipe + guaranteed zoom reset on switch)
         Expanded(
           child: Container(
             width: double.infinity,
@@ -650,20 +706,84 @@ class _ClassMediaScreenState extends State<ClassMediaScreen> {
                       Positioned.fill(
                         child: GestureDetector(
                           onDoubleTap: _toggleDoubleTapZoom,
+                          onHorizontalDragEnd: !_isZoomed && sortedItems.length > 1
+                              ? (details) {
+                                  final v = details.primaryVelocity ?? 0;
+                                  // RTL natural swipe: swipe left -> prev, swipe right -> next (or vice versa)
+                                  if (v > 240) {
+                                    HapticFeedback.selectionClick();
+                                    c.stepGallery(1);
+                                  } else if (v < -240) {
+                                    HapticFeedback.selectionClick();
+                                    c.stepGallery(-1);
+                                  }
+                                }
+                              : null,
                           child: InteractiveViewer(
                             transformationController: _zoomCtrl,
                             minScale: 0.85,
                             maxScale: 5.0,
+                            onInteractionEnd: (_) {
+                              final sc = _zoomCtrl.value.getMaxScaleOnAxis();
+                              final z = sc > 1.05;
+                              if (z != _isZoomed) setState(() => _isZoomed = z);
+                            },
                             child: Center(
                               child: Image.memory(
                                 active.imageBytes,
+                                key: ValueKey<String>(active.id),
                                 fit: BoxFit.contain,
                                 gaplessPlayback: true,
+                                errorBuilder: (_, _, _) => Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(Icons.broken_image_outlined, size: 38, color: p.textMuted),
+                                    const SizedBox(height: 8),
+                                    Text(
+                                      'خطا در نمایش این تصویر — از دکمه‌های قبلی/بعدی استفاده کنید',
+                                      style: TextStyle(color: p.textMuted, fontSize: 12),
+                                    ),
+                                  ],
+                                ),
                               ),
                             ),
                           ),
                         ),
                       ),
+                      if (hasNewerSlide)
+                        Positioned(
+                          top: 12,
+                          right: 12,
+                          child: GestureDetector(
+                            onTap: () {
+                              HapticFeedback.selectionClick();
+                              c.jumpToLatestSharedItem();
+                            },
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
+                              decoration: BoxDecoration(
+                                color: p.accent,
+                                borderRadius: BorderRadius.circular(999),
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(Icons.fiber_manual_record_rounded,
+                                      size: 10, color: p.onAccent),
+                                  const SizedBox(width: 5),
+                                  Text(
+                                    'اسلاید جدید • مشاهده',
+                                    style: TextStyle(
+                                      color: p.onAccent,
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.w800,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
                       // Floating Top-Left Fullscreen & Fit-Screen Controls
                       Positioned(
                         top: 12,
@@ -692,15 +812,67 @@ class _ClassMediaScreenState extends State<ClassMediaScreen> {
           ),
         ),
 
-        // 4. Floating Centered PDF Pager Pill + Thumb-Zone Action Deck
+        // 4. Clear Gallery Prev/Next Controls + PDF Pager + Thumb-Zone Action Deck
         if (active != null) ...[
+          if (sortedItems.length > 1)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: GlassPillButton(
+                      palette: p,
+                      height: 38,
+                      radius: 999,
+                      icon: Icons.chevron_right_rounded,
+                      label: 'قبلی',
+                      active: activeIdx > 0,
+                      onPressed: activeIdx > 0
+                          ? () {
+                              HapticFeedback.selectionClick();
+                              c.stepGallery(-1);
+                            }
+                          : null,
+                    ),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    child: Text(
+                      '${toPersianDigits(activeIdx + 1)} از ${toPersianDigits(sortedItems.length)}',
+                      style: TextStyle(
+                        color: p.textPrimary,
+                        fontSize: 13,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                  ),
+                  Expanded(
+                    child: GlassPillButton(
+                      palette: p,
+                      height: 38,
+                      radius: 999,
+                      icon: Icons.chevron_left_rounded,
+                      label: 'بعدی',
+                      active: activeIdx < sortedItems.length - 1,
+                      onPressed: activeIdx < sortedItems.length - 1
+                          ? () {
+                              HapticFeedback.selectionClick();
+                              c.stepGallery(1);
+                            }
+                          : null,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+
           if (active.kind == 'pdf' && active.pageCount > 1)
             Padding(
-              padding: const EdgeInsets.only(top: 10),
+              padding: const EdgeInsets.only(top: 8),
               child: Center(
                 child: Container(
-                  height: 36,
-                  padding: const EdgeInsets.symmetric(horizontal: 6),
+                  height: 38,
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
                   decoration: BoxDecoration(
                     color: p.cardBg,
                     borderRadius: BorderRadius.circular(999),
@@ -709,43 +881,66 @@ class _ClassMediaScreenState extends State<ClassMediaScreen> {
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      IconButton(
-                        visualDensity: VisualDensity.compact,
-                        padding: EdgeInsets.zero,
-                        constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
-                        tooltip: 'صفحه قبلی',
+                      TextButton.icon(
+                        style: TextButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(horizontal: 8),
+                          minimumSize: const Size(0, 32),
+                        ),
                         onPressed: active.pageNum > 1
                             ? () => c.requestActivePdfPage(active.ctId, active.pageNum - 1)
                             : null,
                         icon: Icon(
                           Icons.chevron_right_rounded,
-                          size: 20,
-                          color: active.pageNum > 1 ? p.textPrimary : p.textMuted,
+                          size: 18,
+                          color: active.pageNum > 1 ? p.accent : p.textMuted,
                         ),
-                      ),
-                      Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 8),
-                        child: Text(
-                          'صفحه ${toPersianDigits(active.pageNum)} از ${toPersianDigits(active.pageCount)}',
+                        label: Text(
+                          'صفحه قبلی',
                           style: TextStyle(
-                            color: p.textPrimary,
-                            fontSize: 12.5,
+                            color: active.pageNum > 1 ? p.textPrimary : p.textMuted,
+                            fontSize: 11.5,
                             fontWeight: FontWeight.w700,
                           ),
                         ),
                       ),
-                      IconButton(
-                        visualDensity: VisualDensity.compact,
-                        padding: EdgeInsets.zero,
-                        constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
-                        tooltip: 'صفحه بعدی',
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 6),
+                        child: Text(
+                          '${toPersianDigits(active.pageNum)} / ${toPersianDigits(active.pageCount)}',
+                          style: TextStyle(
+                            color: p.accentSoft,
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                      ),
+                      TextButton(
+                        style: TextButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(horizontal: 8),
+                          minimumSize: const Size(0, 32),
+                        ),
                         onPressed: active.pageNum < active.pageCount
                             ? () => c.requestActivePdfPage(active.ctId, active.pageNum + 1)
                             : null,
-                        icon: Icon(
-                          Icons.chevron_left_rounded,
-                          size: 20,
-                          color: active.pageNum < active.pageCount ? p.textPrimary : p.textMuted,
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              'صفحه بعدی',
+                              style: TextStyle(
+                                color: active.pageNum < active.pageCount
+                                    ? p.textPrimary
+                                    : p.textMuted,
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                            Icon(
+                              Icons.chevron_left_rounded,
+                              size: 18,
+                              color: active.pageNum < active.pageCount ? p.accent : p.textMuted,
+                            ),
+                          ],
                         ),
                       ),
                     ],
@@ -820,7 +1015,7 @@ class _ClassMediaScreenState extends State<ClassMediaScreen> {
               Row(
                 children: [
                   Text(
-                    'گالری کلاس (${toPersianDigits(rt.sharedImages.length)})',
+                    'گالری کلاس (${toPersianDigits(sortedItems.length)})',
                     style: TextStyle(
                       color: p.textSecondary,
                       fontSize: 12.5,
@@ -828,7 +1023,41 @@ class _ClassMediaScreenState extends State<ClassMediaScreen> {
                     ),
                   ),
                   const Spacer(),
-                  if (rt.sharedImages.isNotEmpty)
+                  if (sortedItems.length > 1)
+                    GestureDetector(
+                      onTap: () {
+                        HapticFeedback.selectionClick();
+                        c.cycleGallerySortMode();
+                        final label = switch (c.gallerySortMode) {
+                          'newest' => 'جدیدترین',
+                          'oldest' => 'قدیمی‌ترین',
+                          _ => 'هوشمند',
+                        };
+                        showActionToast(context, p, 'ترتیب گالری روی «$label» تنظیم شد');
+                      },
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                        margin: const EdgeInsets.only(left: 8),
+                        decoration: BoxDecoration(
+                          color: p.cardBg,
+                          borderRadius: BorderRadius.circular(999),
+                          border: Border.all(color: p.cardBorder),
+                        ),
+                        child: Text(
+                          switch (c.gallerySortMode) {
+                            'newest' => 'ترتیب: جدیدترین',
+                            'oldest' => 'ترتیب: قدیمی‌ترین',
+                            _ => 'ترتیب: هوشمند',
+                          },
+                          style: TextStyle(
+                            color: p.accentSoft,
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                    ),
+                  if (sortedItems.isNotEmpty)
                     GestureDetector(
                       onTap: () {
                         HapticFeedback.lightImpact();
@@ -849,32 +1078,33 @@ class _ClassMediaScreenState extends State<ClassMediaScreen> {
                 ],
               ),
               const SizedBox(height: 8),
-              if (rt.sharedImages.isEmpty)
+              if (sortedItems.isEmpty)
                 Text(
                   'تصاویر و اسلایدهای دریافتی این کلاس اینجا ذخیره می‌شوند.',
                   style: TextStyle(color: p.textMuted, fontSize: 11.5),
                 )
               else
                 SizedBox(
-                  height: 66,
+                  height: 68,
                   child: ListView.separated(
+                    controller: _thumbScrollCtrl,
                     scrollDirection: Axis.horizontal,
-                    itemCount: rt.sharedImages.length,
+                    itemCount: sortedItems.length,
                     separatorBuilder: (_, _) => const SizedBox(width: 8),
                     itemBuilder: (ctx, idx) {
-                      final item = rt.sharedImages[rt.sharedImages.length - 1 - idx];
+                      final item = sortedItems[idx];
                       final isSel = active?.id == item.id;
                       final badgeText = item.isLive
                           ? 'زنده'
                           : (item.pageNum > 0
                               ? 'ص ${toPersianDigits(item.pageNum)}'
-                              : toPersianDigits(rt.sharedImages.length - idx));
+                              : '#${toPersianDigits(idx + 1)}');
                       return GestureDetector(
                         onTap: () {
                           HapticFeedback.selectionClick();
                           _zoomCtrl.value = Matrix4.identity();
                           _isZoomed = false;
-                          c.selectSharedItem(item.id);
+                          c.selectSharedItem(item.id, userTriggered: true);
                         },
                         child: AnimatedContainer(
                           duration: const Duration(milliseconds: 160),
@@ -897,6 +1127,11 @@ class _ClassMediaScreenState extends State<ClassMediaScreen> {
                                     item.imageBytes,
                                     fit: BoxFit.cover,
                                     gaplessPlayback: true,
+                                    errorBuilder: (_, _, _) => Icon(
+                                      Icons.broken_image_outlined,
+                                      size: 20,
+                                      color: p.textMuted,
+                                    ),
                                   ),
                                 ),
                                 Positioned(
@@ -1042,7 +1277,7 @@ class _FloatingCircleAction extends StatelessWidget {
   }
 }
 
-class _FullscreenSlideLightbox extends StatelessWidget {
+class _FullscreenSlideLightbox extends StatefulWidget {
   const _FullscreenSlideLightbox({
     required this.controller,
     required this.initialItem,
@@ -1054,11 +1289,33 @@ class _FullscreenSlideLightbox extends StatelessWidget {
   final AppPalette palette;
 
   @override
+  State<_FullscreenSlideLightbox> createState() => _FullscreenSlideLightboxState();
+}
+
+class _FullscreenSlideLightboxState extends State<_FullscreenSlideLightbox> {
+  final TransformationController _zoomCtrl = TransformationController();
+  String _lastId = '';
+
+  @override
+  void dispose() {
+    _zoomCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
-      listenable: controller,
+      listenable: widget.controller,
       builder: (context, _) {
-        final cur = controller.activeRuntime.activeSharedItem ?? initialItem;
+        final items = widget.controller.sortedActiveSharedItems();
+        final idx = widget.controller.activeSharedSortedIndex();
+        final cur = (idx >= 0 && idx < items.length)
+            ? items[idx]
+            : (widget.controller.activeRuntime.activeSharedItem ?? widget.initialItem);
+        if (cur.id != _lastId) {
+          _lastId = cur.id;
+          _zoomCtrl.value = Matrix4.identity();
+        }
         return Scaffold(
           backgroundColor: Colors.black,
           appBar: AppBar(
@@ -1071,14 +1328,14 @@ class _FullscreenSlideLightbox extends StatelessWidget {
               style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700),
             ),
             actions: [
-              if (cur.kind == 'pdf' && cur.pageCount > 1)
+              if (items.length > 1)
                 Center(
                   child: Padding(
                     padding: const EdgeInsets.symmetric(horizontal: 10),
                     child: Text(
-                      '${toPersianDigits(cur.pageNum)}/${toPersianDigits(cur.pageCount)}',
+                      '${toPersianDigits(idx + 1)}/${toPersianDigits(items.length)}',
                       style: TextStyle(
-                        color: palette.accent,
+                        color: widget.palette.accent,
                         fontSize: 13,
                         fontWeight: FontWeight.w800,
                       ),
@@ -1089,7 +1346,7 @@ class _FullscreenSlideLightbox extends StatelessWidget {
                 tooltip: 'ذخیره در گالری',
                 icon: const Icon(Icons.download_rounded),
                 onPressed: () async {
-                  final res = await controller.saveSharedItemToGallery(cur);
+                  final res = await widget.controller.saveSharedItemToGallery(cur);
                   if (context.mounted) {
                     ScaffoldMessenger.of(context).showSnackBar(
                       SnackBar(
@@ -1101,16 +1358,81 @@ class _FullscreenSlideLightbox extends StatelessWidget {
               ),
             ],
           ),
-          body: InteractiveViewer(
-            minScale: 0.75,
-            maxScale: 6.0,
-            child: Center(
-              child: Image.memory(
-                cur.imageBytes,
-                fit: BoxFit.contain,
-                gaplessPlayback: true,
+          body: Stack(
+            children: [
+              Positioned.fill(
+                child: InteractiveViewer(
+                  transformationController: _zoomCtrl,
+                  minScale: 0.75,
+                  maxScale: 6.0,
+                  child: Center(
+                    child: Image.memory(
+                      cur.imageBytes,
+                      key: ValueKey<String>(cur.id),
+                      fit: BoxFit.contain,
+                      gaplessPlayback: true,
+                      errorBuilder: (_, _, _) => const Icon(
+                        Icons.broken_image_outlined,
+                        color: Colors.white54,
+                        size: 42,
+                      ),
+                    ),
+                  ),
+                ),
               ),
-            ),
+              if (items.length > 1)
+                Positioned(
+                  bottom: 22,
+                  left: 20,
+                  right: 20,
+                  child: SafeArea(
+                    top: false,
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        ElevatedButton.icon(
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: Colors.black.withValues(alpha: 0.72),
+                            foregroundColor: Colors.white,
+                            disabledForegroundColor: Colors.white38,
+                            shape: const StadiumBorder(),
+                          ),
+                          onPressed: idx > 0
+                              ? () {
+                                  HapticFeedback.selectionClick();
+                                  widget.controller.stepGallery(-1);
+                                }
+                              : null,
+                          icon: const Icon(Icons.chevron_right_rounded, size: 20),
+                          label: const Text('قبلی'),
+                        ),
+                        ElevatedButton(
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: Colors.black.withValues(alpha: 0.72),
+                            foregroundColor: Colors.white,
+                            disabledForegroundColor: Colors.white38,
+                            shape: const StadiumBorder(),
+                          ),
+                          onPressed: idx < items.length - 1
+                              ? () {
+                                  HapticFeedback.selectionClick();
+                                  widget.controller.stepGallery(1);
+                                }
+                              : null,
+                          child: const Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text('بعدی'),
+                              SizedBox(width: 4),
+                              Icon(Icons.chevron_left_rounded, size: 20),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+            ],
           ),
         );
       },

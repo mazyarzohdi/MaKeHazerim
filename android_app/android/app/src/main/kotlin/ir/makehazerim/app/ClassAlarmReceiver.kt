@@ -8,6 +8,7 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 
 class ClassAlarmReceiver : BroadcastReceiver() {
     companion object {
@@ -22,6 +23,16 @@ class ClassAlarmReceiver : BroadcastReceiver() {
                 val alarmId = intent.getIntExtra("alarmId", 0)
                 val title = intent.getStringExtra("title") ?: "زمان ورود به کلاس فرا رسید"
                 val body = intent.getStringExtra("body") ?: "ما که حاضریم آماده اتصال خودکار است."
+                // Ensure Foreground Service stays active to prevent Doze from freezing auto-join
+                try {
+                    val svcIntent = Intent(context, BackgroundClassService::class.java).apply {
+                        this.action = BackgroundClassService.ACTION_START
+                        putExtra(BackgroundClassService.EXTRA_TITLE, title)
+                        putExtra(BackgroundClassService.EXTRA_TEXT, body)
+                    }
+                    ContextCompat.startForegroundService(context, svcIntent)
+                } catch (_: Throwable) {
+                }
                 showAlertNotification(context, 5000 + alarmId, title, body)
                 MainActivity.emitNativeEvent(
                     mapOf(
