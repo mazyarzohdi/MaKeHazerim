@@ -1780,7 +1780,7 @@ class AccountRuntime:
 def load_settings() -> Dict[str, Any]:
     defaults: Dict[str, Any] = {
         "accounts_version": 2,
-        "settings_schema_v": 3,
+        "settings_schema_v": 4,
         "interface": "__auto__",
         "history_count": 200,
         "desktop_notify": True,
@@ -1812,12 +1812,14 @@ def load_settings() -> Dict[str, Any]:
                 saved = raw
                 defaults.update(raw)
                 # Upgrade legacy v0.1.1 default history_count (5) to 200 so old chats show up automatically
-                if int(saved.get("settings_schema_v", 1)) < 3 and int(saved.get("history_count", 5)) == 5:
+                prev_schema = int(saved.get("settings_schema_v", 1))
+                if prev_schema < 3 and int(saved.get("history_count", 5)) == 5:
                     defaults["history_count"] = 200
-                defaults["settings_schema_v"] = 3
+                defaults["settings_schema_v"] = 4
         except Exception:
             pass
 
+    prev_schema_ver = int(saved.get("settings_schema_v", 1)) if saved else 4
     raw_accounts = saved.get("accounts")
     if isinstance(raw_accounts, list) and len(raw_accounts) > 0:
         norm_accounts: List[Dict[str, Any]] = []
@@ -1835,6 +1837,21 @@ def load_settings() -> Dict[str, Any]:
                 str(item.get("color") or ACCOUNT_COLORS[idx % len(ACCOUNT_COLORS)]),
             )
             base.update(item)
+            # Auto-repair accounts corrupted by the earlier startup-wipe bug (min spinbox values 2/5/0 + auto_repeat=False)
+            if (
+                prev_schema_ver < 4
+                and base.get("auto_repeat") is False
+                and int(base.get("repeat_count", 3)) == 2
+                and int(base.get("repeat_window", 60)) == 5
+                and int(base.get("repeat_cooldown", 120)) == 0
+            ):
+                base["auto_repeat"] = True
+                base["repeat_count"] = 3
+                base["repeat_window"] = 60
+                base["repeat_cooldown"] = 120
+                base["repeat_distinct_users"] = True
+                if not str(base.get("greeting_text") or "").strip():
+                    base["greeting_text"] = "سلام خسته نباشید"
             base["id"] = aid
             norm_accounts.append(base)
         defaults["accounts"] = norm_accounts or [make_default_account_dict("acc_1", "اکانت ۱", ACCOUNT_COLORS[0])]
@@ -3701,13 +3718,13 @@ class ChatWatcherWindow(QMainWindow):
         self.history_spin.setFixedWidth(106)
         self.history_spin.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.history_spin.editingFinished.connect(
-            lambda: (self._persist_settings(), self.show_toast(f"تعداد تاریخچه چت روی {self.history_spin.value()} پیام ذخیره شد", "success"))
+            lambda: (self._persist_settings(), self.show_toast(f"تعداد تاریخچه چت روی {self.history_spin.value()} پیام ذخیره شد", "success")) if (self._ui_ready and not self._syncing) else None
         )
         lp.addWidget(make_setting_row("تعداد تاریخچه هنگام اتصال", "تعداد پیام‌های قبلی دریافت‌شده از سرور کلاس هنگام اتصال (0 = فقط پیام‌های جدید).", self.history_spin))
 
         self.notify_chk = GlassToggle(self._t)
         self.notify_chk.toggled.connect(
-            lambda on: (self._persist_settings(), self.show_toast("اعلان دسکتاپ ویندوز فعال و ذخیره شد" if on else "اعلان دسکتاپ ویندوز غیرفعال شد", "success" if on else "info"))
+            lambda on: (self._persist_settings(), self.show_toast("اعلان دسکتاپ ویندوز فعال و ذخیره شد" if on else "اعلان دسکتاپ ویندوز غیرفعال شد", "success" if on else "info")) if (self._ui_ready and not self._syncing) else None
         )
         lp.addWidget(make_setting_row("اعلان دسکتاپ ویندوز", "نمایش پیام جدید در پس‌زمینه.", self.notify_chk))
         self.sound_chk = GlassToggle(self._t)
@@ -3715,7 +3732,7 @@ class ChatWatcherWindow(QMainWindow):
         lp.addWidget(make_setting_row("صدای هشدار", "پخش بوق ملایم با پیام جدید.", self.sound_chk))
         self.mute_me_chk = GlassToggle(self._t)
         self.mute_me_chk.toggled.connect(
-            lambda on: (self._persist_settings(), self.show_toast("بدون اعلان برای پیام خودم فعال شد" if on else "اعلان پیام خودم فعال شد", "success" if on else "info"))
+            lambda on: (self._persist_settings(), self.show_toast("بدون اعلان برای پیام خودم فعال شد" if on else "اعلان پیام خودم فعال شد", "success" if on else "info")) if (self._ui_ready and not self._syncing) else None
         )
         lp.addWidget(make_setting_row("بدون اعلان پیام خودم", "اعلان ندادن برای پیام‌های ارسالی خودتان/ربات.", self.mute_me_chk))
         self.ontop_chk = GlassToggle(self._t)
@@ -3723,12 +3740,12 @@ class ChatWatcherWindow(QMainWindow):
         lp.addWidget(make_setting_row("همیشه روی همه پنجره‌ها", "نگه داشتن پنجره بالای سایر برنامه‌ها.", self.ontop_chk))
         self.reconnect_chk = GlassToggle(self._t)
         self.reconnect_chk.toggled.connect(
-            lambda on: (self._persist_settings(), self.show_toast("اتصال مجدد خودکار فعال و ذخیره شد" if on else "اتصال مجدد خودکار غیرفعال شد", "success" if on else "info"))
+            lambda on: (self._persist_settings(), self.show_toast("اتصال مجدد خودکار فعال و ذخیره شد" if on else "اتصال مجدد خودکار غیرفعال شد", "success" if on else "info")) if (self._ui_ready and not self._syncing) else None
         )
         lp.addWidget(make_setting_row("اتصال مجدد خودکار", "بازیابی اتصال در صورت قطع موقت.", self.reconnect_chk))
         self.autoscroll_chk = GlassToggle(self._t)
         self.autoscroll_chk.toggled.connect(
-            lambda on: (self._persist_settings(), self.show_toast("اسکرول خودکار چت فعال و ذخیره شد" if on else "اسکرول خودکار چت غیرفعال شد", "success" if on else "info"))
+            lambda on: (self._persist_settings(), self.show_toast("اسکرول خودکار چت فعال و ذخیره شد" if on else "اسکرول خودکار چت غیرفعال شد", "success" if on else "info")) if (self._ui_ready and not self._syncing) else None
         )
         lp.addWidget(make_setting_row("اسکرول خودکار", "حرکت خودکار به آخرین پیام جدید.", self.autoscroll_chk))
 
@@ -3842,17 +3859,22 @@ class ChatWatcherWindow(QMainWindow):
         gm_grid.setColumnStretch(1, 2)
         lgm.addLayout(gm_grid)
 
+        self.gemini_model_combo.currentIndexChanged.connect(lambda _i: self._persist_settings())
+        self.gemini_voice_combo.currentIndexChanged.connect(lambda _i: self._persist_settings())
+        self.gemini_thinking_combo.currentIndexChanged.connect(lambda _i: self._persist_settings())
+
         sys_lbl = QLabel("دستورالعمل سیستم (System Instruction)")
         sys_lbl.setObjectName("FieldLabel")
         lgm.addWidget(sys_lbl)
         self.gemini_sys_edit = QLineEdit()
         self.gemini_sys_edit.setObjectName("GlassInput")
         self.gemini_sys_edit.setPlaceholderText(DEFAULT_SYSTEM_INSTRUCTION)
+        self.gemini_sys_edit.editingFinished.connect(self._persist_settings)
         lgm.addWidget(self.gemini_sys_edit)
 
         self.gemini_require_vpn_chk = GlassToggle(self._t)
         self.gemini_require_vpn_chk.toggled.connect(
-            lambda on: (self._persist_settings(), self.show_toast("الزام عبور از VPN برای جمنای فعال شد" if on else "الزام عبور از VPN برای جمنای غیرفعال شد", "success" if on else "info"))
+            lambda on: (self._persist_settings(), self.show_toast("الزام عبور از VPN برای جمنای فعال شد" if on else "الزام عبور از VPN برای جمنای غیرفعال شد", "success" if on else "info")) if (self._ui_ready and not self._syncing) else None
         )
         lgm.addWidget(
             make_setting_row(
@@ -3894,7 +3916,7 @@ class ChatWatcherWindow(QMainWindow):
 
         self.debug_chk = GlassToggle(self._t)
         self.debug_chk.toggled.connect(
-            lambda on: (self._persist_settings(), self.show_toast("گزارش فنی اتصال فعال شد" if on else "گزارش فنی اتصال غیرفعال شد", "success" if on else "info"))
+            lambda on: (self._persist_settings(), self.show_toast("گزارش فنی اتصال فعال شد" if on else "گزارش فنی اتصال غیرفعال شد", "success" if on else "info")) if (self._ui_ready and not self._syncing) else None
         )
         ll.addWidget(make_setting_row("ثبت گزارش فنی اتصال", "نمایش جزئیات فنی ارتباط با سرور برای عیب‌یابی.", self.debug_chk))
 
@@ -5474,6 +5496,7 @@ class ChatWatcherWindow(QMainWindow):
 
         data: Dict[str, Any] = {
             "accounts_version": 2,
+            "settings_schema_v": 4,
             "active_account_id": self.active_account_id,
             "accounts": accounts_list,
             "interface": self.iface_combo.currentData() or "__auto__",
@@ -6418,7 +6441,9 @@ class ChatWatcherWindow(QMainWindow):
             "require_vpn": self.gemini_require_vpn_chk.isChecked(),
         }
 
-    def _persist_settings(self) -> None:
+    def _persist_settings(self, *, force: bool = False) -> None:
+        if not force and (not getattr(self, "_ui_ready", False) or getattr(self, "_syncing", False)):
+            return
         self.settings = self._collect_settings()
         save_settings(self.settings)
 
